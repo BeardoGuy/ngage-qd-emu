@@ -4,6 +4,7 @@
 
 - CMake 3.16 or newer
 - A C99 compiler
+- Python 3 (used by `tools/bin2h.py` and Windows packaging)
 - Git
 - Ninja, or Visual Studio's CMake generator
 
@@ -129,6 +130,9 @@ SDL3 is fetched separately at its pinned version.
 
 ## Build notes
 
+- The bezel artwork lives in `assets/frame.png`. Building `N-GAGE-QD-emu`
+  runs `tools/bin2h.py` to regenerate `src/frontend/frame_png.h` from it;
+  the header is only rewritten when its contents change.
 - `NGEMU_SDL_TAG` selects the pinned SDL3 git tag.
 - `NGEMU_AARUFORMAT_TAG` selects the pinned libaaruformat git tag.
 - On Windows, a stale archive must not be overwritten in place when using

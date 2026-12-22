@@ -93,6 +93,18 @@ add_library(ngcore STATIC
 target_include_directories(ngcore PUBLIC src/core)
 target_compile_options(ngcore PRIVATE ${NGEMU_WARN})
 
+# The bezel artwork is assets/frame.png; refresh the embedded C header from it
+# on every build (tools/bin2h.py leaves the header untouched when unchanged).
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_target(frame_png_header
+  COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2h.py
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/frame.png
+          ${CMAKE_CURRENT_SOURCE_DIR}/src/frontend/frame_png.h frame_png
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/frame.png
+          ${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2h.py
+  COMMENT "Embedding assets/frame.png in src/frontend/frame_png.h"
+  VERBATIM)
+
 # Command-line frontend with the SDL3 backend.
 add_executable(N-GAGE-QD-emu
   src/frontend/main.c
@@ -112,6 +124,7 @@ else()
   target_link_libraries(N-GAGE-QD-emu PRIVATE ngcore SDL3::SDL3-static)
 endif()
 target_compile_options(N-GAGE-QD-emu PRIVATE ${NGEMU_WARN})
+add_dependencies(N-GAGE-QD-emu frame_png_header)
 
 # Small GUI launcher for the emulator (separate from the existing exe).
 if(WIN32)
