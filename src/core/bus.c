@@ -1,0 +1,233 @@
+#include "bus.h"
+#include "log.h"
+
+#include <string.h>
+
+void ng_bus_init(NgBus *bus)
+{
+    memset(bus, 0, sizeof *bus);
+    bus->last_addr = 0xFFFFFFFFu;
+    bus->gen = 1;
+}
+
+static NgRegion *add_region(NgBus *bus, const char *name, u32 base, u32 size)
+{
+    NgRegion *r;
+    int i;
+    if (bus->count >= NG_BUS_MAX_REGIONS || size == 0) {
+        return NULL;
+    }
+    for (i = 0; i < bus->count; i++) {
+        NgRegion *o = &bus->region[i];
+        if (base <= o->base + (o->size - 1u) && o->base <= base + (size - 1u)) {
+            ng_log(NG_LOG_ERROR, "bus: region %s overlaps %s", name, o->name);
+            return NULL;
+        }
+    }
+    r = &bus->region[bus->count++];
+    memset(r, 0, sizeof *r);
+    r->name = name;
+    r->base = base;
+    r->size = size;
+    ng_bus_changed(bus);
+    return r;
+}
+
+NgRegion *ng_bus_map(NgBus *bus, const char *name, u32 base, u32 size,
+                     u8 *mem, int writable, int cost_n, int cost_s)
+{
+    NgRegion *r = add_region(bus, name, base, size);
+    if (!r) {
+        return NULL;
+    }
+    r->mem = mem;
+    r->writable = writable;
+    r->cost_n = cost_n;
+    r->cost_s = cost_s;
+    return r;
+}
+
+NgRegion *ng_bus_map_io(NgBus *bus, const char *name, u32 base, u32 size,
+                        NgIoRead rd, NgIoWrite wr, void *ctx,
+                        int cost_n, int cost_s)
+{
+    NgRegion *r = add_region(bus, name, base, size);
+    if (!r) {
+        return NULL;
+    }
+    r->io_read = rd;
+    r->io_write = wr;
+    r->io_ctx = ctx;
+    r->cost_n = cost_n;
+    r->cost_s = cost_s;
+    return r;
+}
+
+/* Regions never overlap, so the first match is the only one. */
+static NgRegion *find(NgBus *bus, u32 addr)
+{
+    int i;
+    NgRegion *r = &bus->region[bus->last_region];
+    if (bus->last_region < bus->count && addr - r->base < r->size) {
+        return r;
+    }
+    for (i = 0; i < bus->count; i++) {
+        r = &bus->region[i];
+        if (addr - r->base < r->size) {
+            bus->last_region = i;
+            return r;
+        }
+    }
+    return NULL;
+}
+
+static void charge(NgBus *bus, NgRegion *r, u32 addr, int *cycles)
+{
+    ng_bus_charge(bus, addr, r->cost_n, r->cost_s, cycles);
+}
+
+const NgRegion *ng_bus_region(NgBus *bus, u32 addr) { return find(bus, addr); }
+
+u8 *ng_bus_direct(NgBus *bus, u32 addr, int write, u32 *avail, const NgRegion **region)
+{
+    NgRegion *r = find(bus, addr);
+    u32 off;
+    *region = r;
+    if (!r) {
+        return NULL;
+    }
+    off = addr - r->base;
+    if (r->mem) {
+        if (write && !r->writable) {
+            return NULL;
+        }
+        *avail = r->size - off;
+        return r->mem + off;
+    }
+    if (write || !r->io_direct) {
+        return NULL;
+    }
+    /* Reads only: the pointer is not written through. */
+    return (u8 *)r->io_direct(r->io_ctx, off, avail);
+}
+
+static void fault(NgBus *bus, u32 addr, int write, int size, u32 value)
+{
+    u32 pc = bus->pc_for_log ? *bus->pc_for_log : 0;
+    bus->fault = 1;
+    bus->fault_addr = addr;
+    bus->fault_write = write;
+    if (write) {
+        ng_log(NG_LOG_WARN, "bus: unmapped write%d [%08X] = %08X  (pc %08X)",
+               size * 8, addr, value, pc);
+    } else {
+        ng_log(NG_LOG_WARN, "bus: unmapped read%d [%08X]  (pc %08X)",
+               size * 8, addr, pc);
+    }
+}
+
+void ng_bus_unhandled(NgBus *bus, const char *dev, u32 addr, int write, int size, u32 value)
+{
+    u32 pc = bus->pc_for_log ? *bus->pc_for_log : 0;
+    bus->fault = 1;
+    bus->fault_addr = addr;
+    bus->fault_write = write;
+    if (write) {
+        ng_log(NG_LOG_WARN, "%s: unmodelled write%d [%08X] = %08X  (pc %08X)",
+               dev, size * 8, addr, value, pc);
+    } else {
+        ng_log(NG_LOG_WARN, "%s: unmodelled read%d [%08X]  (pc %08X)", dev, size * 8, addr, pc);
+    }
+}
+
+u32 ng_bus_read(NgBus *bus, u32 addr, int size, int *cycles)
+{
+    NgRegion *r = find(bus, addr);
+    u32 off, v;
+    if (!r || addr - r->base + (u32)size > r->size) {
+        fault(bus, addr, 0, size, 0);
+        bus->last_addr = 0xFFFFFFFFu;
+        bus->effects++;
+        return 0;
+    }
+    charge(bus, r, addr, cycles);
+    off = addr - r->base;
+    if (!r->mem) {
+        bus->effects++;
+        r->io_reads++;
+        return r->io_read ? r->io_read(r->io_ctx, off, size) : 0;
+    }
+    switch (size) {
+    case 1:
+        v = r->mem[off];
+        break;
+    case 2:
+        v = (u32)r->mem[off] | ((u32)r->mem[off + 1] << 8);
+        break;
+    default:
+        v = ng_rd32le(r->mem + off);
+        break;
+    }
+    return v;
+}
+
+void ng_bus_write(NgBus *bus, u32 addr, u32 value, int size, int *cycles)
+{
+    NgRegion *r = find(bus, addr);
+    u32 off;
+    bus->effects++;
+    if (!r || addr - r->base + (u32)size > r->size) {
+        fault(bus, addr, 1, size, value);
+        bus->last_addr = 0xFFFFFFFFu;
+        return;
+    }
+    charge(bus, r, addr, cycles);
+    off = addr - r->base;
+    if (!r->mem) {
+        r->io_writes++;
+        if (r->io_write) {
+            r->io_write(r->io_ctx, off, value, size);
+        }
+        return;
+    }
+    if (!r->writable) {
+        u32 pc = bus->pc_for_log ? *bus->pc_for_log : 0;
+        ng_log(NG_LOG_WARN, "bus: write%d to read-only %s [%08X] = %08X (pc %08X)",
+               size * 8, r->name, addr, value, pc);
+        return;
+    }
+    switch (size) {
+    case 1:
+        r->mem[off] = (u8)value;
+        break;
+    case 2:
+        r->mem[off] = (u8)value;
+        r->mem[off + 1] = (u8)(value >> 8);
+        break;
+    default:
+        ng_wr32le(r->mem + off, value);
+        break;
+    }
+}
+
+int ng_bus_peek(NgBus *bus, u32 addr, int size, u32 *out)
+{
+    NgRegion *r = find(bus, addr);
+    u32 off;
+    if (!r || !r->mem || addr - r->base + (u32)size > r->size) {
+        return 0;
+    }
+    off = addr - r->base;
+    switch (size) {
+    case 1:
+        *out = r->mem[off];
+        break;
+    case 2:
+        *out = (u32)r->mem[off] | ((u32)r->mem[off + 1] << 8);
+        break;
+    default:
+        *out = ng_rd32le(r->mem + off);
+        break;
+    }
+    return 1;
+}

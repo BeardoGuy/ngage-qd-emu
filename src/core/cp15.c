@@ -1,0 +1,439 @@
+/* N-GAGE-QD-emu: ARM920T system control coprocessor (CP15) and MMU.
+ *
+ * Source: ARM920T Technical Reference Manual (ARM DDI 0151), chapters 2
+ * (programmer's model) and 3 (MMU), and the ARMv4 MMU architecture.
+ *
+ * The TLBs are modelled as real caches of translations: 64-entry fully
+ * associative I and D TLBs with round-robin victim selection and lockdown.
+ * A guest that edits page tables without invalidating the TLB therefore
+ * sees stale translations, exactly as on hardware. */
+#include "arm920t.h"
+#include "log.h"
+#include "timing.h"
+
+#include <string.h>
+
+/* Both read on a real N-Gage (NEM-4) with device/ngpeek [DEV]. The core is
+ * not an ARM920T but TI's ARM915T (implementer 0x54 'T', part 0x915, r2):
+ * a 16 KB instruction cache and an 8 KB data cache, both 2-way with
+ * 16-byte lines. The rest of this file still follows the ARM920T manual;
+ * the cache maintenance operations of the ARM915T are not modelled yet. */
+#define ARM920T_ID         0x54029152u
+#define ARM920T_CACHE_TYPE 0x05109149u
+#define CR_SBO             0x00000078u /* bits 6:3 read as one */
+
+void cp15_reset(ArmCpu *c)
+{
+    memset(&c->cp15, 0, sizeof c->cp15);
+    if (c->bus) {
+        ng_bus_changed(c->bus);
+    }
+    /* VINITHI is assumed low: the N-Gage ROM starts with its vectors at
+     * physical address 0. */
+    c->cp15.control = CR_SBO;
+}
+
+u32 cp15_mva(const ArmCpu *c, u32 va)
+{
+    /* Fast Context Switch Extension: addresses in the bottom 32 MB are
+     * relocated by the process ID. */
+    return (va < 0x02000000u) ? (va | c->cp15.fcse_pid) : va;
+}
+
+/* ---- TLB ---- */
+
+static void tlb_invalidate_all(ArmTlb *t)
+{
+    int i;
+    for (i = 0; i < ARM_TLB_ENTRIES; i++) {
+        if (!t->e[i].preserve) {
+            t->e[i].valid = 0;
+        }
+    }
+}
+
+static void tlb_invalidate_mva(ArmTlb *t, u32 mva)
+{
+    int i;
+    for (i = 0; i < ARM_TLB_ENTRIES; i++) {
+        ArmTlbEntry *e = &t->e[i];
+        if (e->valid && ((mva & e->mask) == e->mva)) {
+            e->valid = 0;
+        }
+    }
+}
+
+static ArmTlbEntry *tlb_lookup(ArmTlb *t, u32 mva)
+{
+    int i;
+    u32 h = (mva >> 12) & 15u;
+    ArmTlbEntry *e = &t->e[t->hint[h]];
+    if (e->valid && ((mva & e->mask) == e->mva)) {
+        return e;
+    }
+    for (i = 0; i < ARM_TLB_ENTRIES; i++) {
+        e = &t->e[i];
+        if (e->valid && ((mva & e->mask) == e->mva)) {
+            t->hint[h] = (u8)i;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+static ArmTlbEntry *tlb_victim(ArmTlb *t)
+{
+    u32 base = (t->lockdown >> 26) & 63u;
+    u32 victim = (t->lockdown >> 20) & 63u;
+    ArmTlbEntry *e = &t->e[victim];
+    victim++;
+    if (victim >= ARM_TLB_ENTRIES) {
+        victim = base;
+    }
+    t->lockdown = (t->lockdown & ~(63u << 20)) | (victim << 20);
+    return e;
+}
+
+/* ---- translation ---- */
+
+static int ap_allows(u32 ctrl, int ap, int user, int write)
+{
+    switch (ap) {
+    case 0:
+    {
+        int s = (ctrl & CR_S) != 0, r = (ctrl & CR_R) != 0;
+        if (s && !r) {
+            return !user && !write;
+        }
+        if (!s && r) {
+            return !write;
+        }
+        return 0; /* S=R=1 is UNPREDICTABLE; treat as no access */
+    }
+    case 1:
+        return !user;
+    case 2:
+        return !user || !write;
+    default:
+        return 1;
+    }
+}
+
+static u32 walk_read(ArmCpu *c, u32 pa, int *ok)
+{
+    u32 v;
+    arm_walk_cost(c, pa); /* uncached [TRM] */
+    v = ng_bus_read(c->bus, pa, 4, NULL);
+    if (c->bus->fault) {
+        c->bus->fault = 0;
+        if (c->strict) {
+            c->stop = ARM_STOP_BUS_FAULT;
+        }
+        *ok = 0;
+    } else {
+        *ok = 1;
+    }
+    return v;
+}
+
+/* Fills e from the page tables. Returns 0 or a fault status. */
+static u32 walk(ArmCpu *c, u32 mva, ArmTlbEntry *e)
+{
+    int ok;
+    u32 l1, l2, dom, l2addr;
+    u32 l1addr = (c->cp15.ttb & 0xFFFFC000u) | ((mva >> 18) & 0x3FFCu);
+    l1 = walk_read(c, l1addr, &ok);
+    if (!ok) {
+        return 0xC; /* external abort on 1st-level walk */
+    }
+    dom = (l1 >> 5) & 15u;
+    memset(e, 0, sizeof *e);
+    e->domain = (u8)dom;
+    switch (l1 & 3u) {
+    case 0:
+        return 0x5; /* section translation fault */
+    case 2:         /* section, 1 MB */
+        e->mva = mva & 0xFFF00000u;
+        e->mask = 0xFFF00000u;
+        e->pa = l1 & 0xFFF00000u;
+        e->cb = (u8)((l1 >> 2) & 3u);
+        e->ap[0] = e->ap[1] = e->ap[2] = e->ap[3] = (u8)((l1 >> 10) & 3u);
+        e->sub_shift = 0;
+        e->valid = 1;
+        return 0;
+    case 1: /* coarse page table */
+        l2addr = (l1 & 0xFFFFFC00u) | ((mva >> 10) & 0x3FCu);
+        break;
+    default: /* fine page table */
+        l2addr = (l1 & 0xFFFFF000u) | ((mva >> 8) & 0xFFCu);
+        break;
+    }
+    l2 = walk_read(c, l2addr, &ok);
+    if (!ok) {
+        return 0xE | (dom << 4); /* external abort on 2nd-level walk */
+    }
+    switch (l2 & 3u) {
+    case 0:
+        return 0x7 | (dom << 4); /* page translation fault */
+    case 1:                      /* large page, 64 KB */
+        e->mva = mva & 0xFFFF0000u;
+        e->mask = 0xFFFF0000u;
+        e->pa = l2 & 0xFFFF0000u;
+        e->sub_shift = 14;
+        break;
+    case 2: /* small page, 4 KB */
+        e->mva = mva & 0xFFFFF000u;
+        e->mask = 0xFFFFF000u;
+        e->pa = l2 & 0xFFFFF000u;
+        e->sub_shift = 10;
+        break;
+    default: /* tiny page, 1 KB */
+        if ((l1 & 3u) == 1u) {
+            /* Tiny page descriptor in a coarse table: not defined. */
+            ng_log(NG_LOG_WARN, "mmu: tiny descriptor in coarse table, mva %08X", mva);
+            return 0x7 | (dom << 4);
+        }
+        e->mva = mva & 0xFFFFFC00u;
+        e->mask = 0xFFFFFC00u;
+        e->pa = l2 & 0xFFFFFC00u;
+        e->cb = (u8)((l2 >> 2) & 3u);
+        e->ap[0] = e->ap[1] = e->ap[2] = e->ap[3] = (u8)((l2 >> 4) & 3u);
+        e->sub_shift = 0;
+        e->valid = 1;
+        return 0;
+    }
+    e->cb = (u8)((l2 >> 2) & 3u);
+    e->ap[0] = (u8)((l2 >> 4) & 3u);
+    e->ap[1] = (u8)((l2 >> 6) & 3u);
+    e->ap[2] = (u8)((l2 >> 8) & 3u);
+    e->ap[3] = (u8)((l2 >> 10) & 3u);
+    e->valid = 1;
+    return 0;
+}
+
+u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
+{
+    ArmTlb *tlb = (access == 2) ? &c->cp15.itlb : &c->cp15.dtlb;
+    ArmTlbEntry *e, tmp;
+    u32 mva = cp15_mva(c, va), fsr, dmode;
+    int section, ap;
+
+    if (!(c->cp15.control & CR_M)) {
+        *pa = mva;
+        *cb = 0;
+        return 0;
+    }
+    e = tlb_lookup(tlb, mva);
+    if (!e) {
+        fsr = walk(c, mva, &tmp);
+        if (fsr) {
+            return fsr;
+        }
+        /* An entry is replaced: the fast paths forget the pages that the
+         * old one or the new one covers (arm920t.c). Only those entries
+         * are dropped, not the whole fast-page cache. */
+        e = tlb_victim(tlb);
+        if (e->valid) {
+            arm_fast_drop(c, access == 2, e->mva, e->mask);
+        }
+        arm_fast_drop(c, access == 2, tmp.mva, tmp.mask);
+        *e = tmp;
+        tlb->hint[(mva >> 12) & 15u] = (u8)(e - tlb->e);
+        e->preserve = (u8)(tlb->lockdown & 1u);
+    }
+    section = (e->mask == 0xFFF00000u);
+    dmode = (c->cp15.dacr >> (e->domain * 2u)) & 3u;
+    if (dmode == 0 || dmode == 2) {
+        /* 10 is reserved; the ARM920T treats it as no access. */
+        return (section ? 0x9u : 0xBu) | ((u32)e->domain << 4);
+    }
+    if (dmode == 1) {
+        ap = e->ap[e->sub_shift ? ((mva >> e->sub_shift) & 3u) : 0u];
+        if (!ap_allows(c->cp15.control, ap, user, access == 1)) {
+            return (section ? 0xDu : 0xFu) | ((u32)e->domain << 4);
+        }
+    }
+    /* What the fast paths may now remember depends on this domain's
+     * access bits (cp15_mcr, c3). */
+    c->cp15.fast_domains |= 1u << e->domain;
+    *pa = e->pa | (mva & ~e->mask);
+    *cb = e->cb;
+    return 0;
+}
+
+/* ---- register access ---- */
+
+int cp15_mrc(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 *out)
+{
+    ArmCp15 *p = &c->cp15;
+    if (opc1 != 0) {
+        return 0;
+    }
+    switch (crn) {
+    case 0:
+        *out = (opc2 == 1) ? ARM920T_CACHE_TYPE : ARM920T_ID;
+        return 1;
+    case 1:
+        *out = p->control;
+        return 1;
+    case 2:
+        *out = p->ttb;
+        return 1;
+    case 3:
+        *out = p->dacr;
+        return 1;
+    case 5:
+        *out = (opc2 == 1) ? p->ifsr : p->dfsr;
+        return 1;
+    case 6:
+        *out = p->far;
+        return 1;
+    case 9:
+        *out = (opc2 == 1) ? p->icache_lock : p->dcache_lock;
+        return 1;
+    case 10:
+        *out = (opc2 == 1) ? p->itlb.lockdown : p->dtlb.lockdown;
+        return 1;
+    case 13:
+        *out = p->fcse_pid;
+        return 1;
+    case 15:
+        *out = p->c15_test;
+        return 1;
+    default:
+        ng_log(NG_LOG_WARN, "cp15: MRC c%d,c%d,%d unmodelled (pc %08X)", crn, crm, opc2, c->pc);
+        *out = 0;
+        return 1;
+    }
+}
+
+int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
+{
+    ArmCp15 *p = &c->cp15;
+    if (opc1 != 0) {
+        return 0;
+    }
+    /* Only writes that change a translation the fast paths remember move
+     * NgBus.gen: control, TTBs, domains, TLB operations and process ID.
+     * Fault status, cache/write-buffer maintenance, lockdown and the test
+     * register do not; Symbian's frequent cache and write-buffer
+     * operations must not flush every fast-page cache entry. */
+    switch (crn) {
+    case 1:
+        if ((v ^ p->control) & CR_B) {
+            ng_log(NG_LOG_ERROR, "cp15: big-endian mode requested (pc %08X)", c->pc);
+            c->stop = ARM_STOP_UNSUPPORTED;
+        }
+        if (((v & 0xC0007387u) | CR_SBO) != p->control) {
+            ng_bus_changed(c->bus);
+            p->fast_domains = 0;
+        }
+        p->control = (v & 0xC0007387u) | CR_SBO;
+        return 1;
+    case 2:
+        if ((v & 0xFFFFC000u) != p->ttb) {
+            ng_bus_changed(c->bus);
+            p->fast_domains = 0;
+        }
+        p->ttb = v & 0xFFFFC000u;
+        return 1;
+    case 3:
+    {
+        /* Translations depend on the domains' access bits only through
+         * the permission check, so only a change to a domain that a
+         * remembered translation went through matters. Symbian changes
+         * the register on every switch between kernel and user data. */
+        u32 changed = v ^ p->dacr, n, doms = 0;
+        for (n = 0; n < 16; n++) {
+            if ((changed >> (n * 2u)) & 3u) {
+                doms |= 1u << n;
+            }
+        }
+        if (doms & p->fast_domains) {
+            ng_bus_changed(c->bus);
+            p->fast_domains = 0;
+        }
+        p->dacr = v;
+        return 1;
+    }
+    case 5:
+        if (opc2 == 1) {
+            p->ifsr = v;
+        } else {
+            p->dfsr = v;
+        }
+        return 1;
+    case 6:
+        p->far = v;
+        return 1;
+    case 7:
+        if (crm == 0 && opc2 == 4) {
+            c->wfi = 1;
+            return 1;
+        } /* wait for interrupt */
+        /* Cache and write-buffer operations: the caches are timing only
+         * (arm920t.c), so these change timing, never data. */
+        {
+            int cyc = arm_cache_op(c, crm, opc2, v);
+            if (cyc < 0) {
+                ng_log(NG_LOG_WARN, "cp15: MCR c7,c%d,%d = %08X unmodelled (pc %08X)", crm, opc2, v, c->pc);
+                return 1;
+            }
+            c->insn_cycles += cyc - T_MCR;
+        }
+        return 1;
+    case 8:
+        ng_bus_changed(c->bus);
+        p->fast_domains = 0;
+        switch ((crm << 4) | opc2) {
+        case 0x70:
+            tlb_invalidate_all(&p->itlb);
+            tlb_invalidate_all(&p->dtlb);
+            return 1;
+        case 0x50:
+            tlb_invalidate_all(&p->itlb);
+            return 1;
+        case 0x51:
+            tlb_invalidate_mva(&p->itlb, v);
+            return 1;
+        case 0x60:
+            tlb_invalidate_all(&p->dtlb);
+            return 1;
+        case 0x61:
+            tlb_invalidate_mva(&p->dtlb, v);
+            return 1;
+        default:
+            break;
+        }
+        break;
+    case 9:
+        if (opc2 == 1) {
+            p->icache_lock = v;
+        } else {
+            p->dcache_lock = v;
+        }
+        return 1;
+    case 10:
+        if (opc2 == 1) {
+            p->itlb.lockdown = v & 0xFFF00001u;
+        } else {
+            p->dtlb.lockdown = v & 0xFFF00001u;
+        }
+        return 1;
+    case 13:
+        if ((v & 0xFE000000u) != p->fcse_pid) {
+            ng_bus_changed(c->bus);
+            p->fast_domains = 0;
+        }
+        p->fcse_pid = v & 0xFE000000u;
+        return 1;
+    case 15:
+        p->c15_test = v;
+        return 1;
+    default:
+        break;
+    }
+    ng_bus_changed(c->bus);
+    ng_log(NG_LOG_WARN, "cp15: MCR c%d,c%d,%d = %08X unmodelled (pc %08X)", crn, crm, opc2, v, c->pc);
+    return 1;
+}

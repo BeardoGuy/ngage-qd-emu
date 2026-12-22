@@ -1,0 +1,207 @@
+# Usage guide
+
+## Firmware installation
+
+Install the two official RH-29 service firmware files, or the folder that
+contains them:
+
+```sh
+N-GAGE-QD-emu install <folder-or-firmware-files>
+N-GAGE-QD-emu info
+```
+
+Supported packages:
+
+| Profile | Files | Role | MD5 |
+|---|---|---|---|
+| v4.10 | `RH2941.0C1` | MCU | `2a01009c675dec5cfb4733b8f6fc9eb6` |
+| v4.10 | `RH2941.026` | Language pack | `b1abafcbfcf8d69472bf196638428ace` |
+| v4.60 | `RH2946.0C1` | MCU | `d75d37cb4a3cffe48c881c1754de5810` |
+| v4.60 | `RH2946.0S5` | Language pack | `d65fdde7287947efb66cec137f1378e7` |
+
+Calculate a file's MD5 with PowerShell:
+
+```powershell
+Get-FileHash .\RH2941.0C1 -Algorithm MD5
+Get-FileHash .\RH2941.026 -Algorithm MD5
+```
+
+The installer verifies the block structure and builds the 24 MiB RH-29
+flash image (16 MiB chip at PA `0x00000000` plus 8 MiB chip at PA
+`0x02000000`). It writes the installed files to:
+
+- Windows: `%APPDATA%\N-GAGE-QD-emu-rh29\`
+- Other platforms: the SDL application data directory
+
+Files kept there:
+
+| File | Meaning |
+|---|---|
+| `FLASH.BIN` | Installed 24 MiB flash image |
+| `FLASH-CHANGES.BIN` | Phone-written flash blocks (C: drive, settings) kept between runs |
+| `IMEI.txt` | Kept virtual IMEI, when set |
+| `CID.txt` | Kept memory-card CID, when set |
+
+RH-29 has no separate audio DSP; an `ADSP.USB` file is ignored and removed
+by the installer. A `SYM.ROM` dump is accepted as a diagnostic fallback,
+but it fills only the first flash chip and boot may stop early. This
+project includes no firmware or games.
+
+## Commands
+
+```text
+N-GAGE-QD-emu install <folder-or-files>  install firmware
+N-GAGE-QD-emu info                       show installed firmware and model profile
+N-GAGE-QD-emu run [options] [card]       boot the phone
+N-GAGE-QD-emu keys                       list keyboard/gamepad mappings
+N-GAGE-QD-emu imei [IMEI]                show or set the virtual IMEI
+N-GAGE-QD-emu cid [CID]                  show or set the memory card CID
+N-GAGE-QD-emu adsp [...]                 diagnostic PE/ADSP loader (refused with RH-29 firmware)
+```
+
+`run` accepts an optional memory card argument: a folder, a zip file, or
+an AaruFormat image (`.aaruf`). With no card argument the phone boots with
+an empty MMC slot.
+
+## Run options
+
+```text
+--headless         no window, run flat out
+--cycles N         stop after N CPU cycles
+--scale N          initial window scale (default 1)
+--fullscreen       start fullscreen (F11 toggles while running)
+--lcd-only         show only the 176x208 LCD, no bezel (integer scale)
+--lcd-fit          like --lcd-only, stretched/letterboxed to fill the window
+--imei IMEI        use this IMEI for this run only
+--cid CID          use this memory card CID for this run only
+--mmc-writable     write changed/new files back to folder cards at exit
+--wav FILE         record phone sound (16-bit mono 48 kHz) to FILE
+--card-toggle N    eject/insert the MMC card at CPU cycle N (repeatable, up to 16)
+--press C KEY      headless: hold KEY from CPU cycle C for 100 ms (repeatable, up to 32)
+--fresh            ignore kept C: drive and settings; keep nothing from the run
+--screenshot F     save the LCD framebuffer to BMP file F at the end
+--verbose          log device and chip traffic
+--trace            log every instruction
+--trace-from N     log every instruction from CPU cycle N on
+--lenient          raise external aborts on unmapped accesses instead of stopping
+```
+
+### LCD-only modes
+
+- `--lcd-only` removes the 640x480 bezel and presents only the phone's
+  176x208 LCD, integer-scaled by `--scale N` (default 1). A typical
+  small-display use is `--lcd-only --scale 2`.
+- `--lcd-fit` shows the same 176x208 LCD using letterboxed scaling so it
+  fills a resized or fullscreen window.
+
+The F9 card-attachment dialog has a compact 1x layout with stacked
+full-width buttons in these modes, so the whole dialog fits inside the
+176x208 view. Mouse and keyboard controls both work.
+
+## Window and card dialogs
+
+| Key | Action |
+|---|---|
+| F9 | Eject MMC card; if the slot is empty, open the attach dialog |
+| F11 | Toggle fullscreen |
+| F12 | Phone power key |
+
+When F9 is pressed with an empty slot, a dark-themed in-window dialog asks
+whether to attach an **Aaruf image...** (`.aaruf` file) or a **Folder...**.
+Cancel or Escape leaves the slot empty. The dialog supports mouse clicks,
+Tab/arrow focus movement, Enter/Space to choose and Escape to cancel.
+
+After choosing, the native Windows file/folder picker opens. Runtime
+attached folders and card images may be at most **1 GB**; a larger folder
+is rejected with a dark error dialog. A runtime folder card changes are
+written back on exit or replacement when `--mmc-writable` is set. With no
+card attached at boot the phone boots with an empty slot and then detects
+the card attached by F9.
+
+## Memory cards
+
+A folder card's files are read into memory and laid out as a FAT16 card
+image, normally 32 MB to 2 GB with spare space for files the phone writes.
+A zip card is read-only. An AaruFormat `.aaruf` image is a real card dump:
+its blocks, CID, CSD and OCR are loaded and the image file is never
+written.
+
+For a folder card, `--mmc-writable` writes changed/new files back to the
+folder when the run ends and removes files the phone deleted. It cannot
+update zip or AaruFormat cards.
+
+Card images and folder cards may contain ECP-protected games; the emulator
+extracts the card token from `nc.dat`/`cwivenc.dat` and applies it to CID
+bytes 1-8, with the retail write-protection behaviour unless
+`--mmc-writable` is used.
+
+The memory card CID is 16 bytes, 32 hex digits (or 30 and the CRC byte is
+added). `N-GAGE-QD-emu cid` shows the decoded manufacturer, product name,
+serial and date. The kept CID is used for folder/zip cards unless `--cid`
+overrides it or an AaruFormat image supplies its own.
+
+## IMEI
+
+The IMEI is 15 digits; given 14 digits the check digit is added. Without
+one the phone uses `000000000000000`. `N-GAGE-QD-emu imei` shows the
+current value and `--imei` overrides it for one run. The value is logged
+and kept; the phone's permanent memory (where the guest reads it) is not
+yet fully modelled.
+
+## Controls
+
+`N-GAGE-QD-emu keys` prints the full keyboard and gamepad layout.
+
+| N-Gage QD | Keyboard | Gamepad |
+|---|---|---|
+| Navigation | W A S D, arrow keys | D-pad, left stick |
+| Select / rocker press | Space, Enter, numpad Enter | South / Cross, left stick click |
+| 1-9, 0 | Numpad (phone order) and number row | Face buttons / right stick |
+| * and # | Numpad / and * | Left / right trigger |
+| Left / right softkey | Q / E, F1 / F2 | Left / right shoulder |
+| Green / red | F3 / F4, Escape | |
+| Menu / C / pencil | Tab / Backspace / Shift | Guide / Back / |
+| Power | F12 | |
+
+Keys are sent to the phone as held keys; the guest's own keypad scanning
+decides what it sees.
+
+## Sound
+
+RH-29 has no separate audio DSP. The emulator models the UPP_WD2 internal
+DSP/MDI path to the UEM audio DAC and ADC for key/beep tones, DevSound PCM
+samples and the simulated GSM cell. SDL3 audio playback is enabled in
+windowed runs; use `--wav FILE` to record 16-bit mono 48 kHz output.
+Key `5` produces the DTMF pair 1336 + 770 Hz and the Menu key produces the
+1760 Hz beep in the reference test.
+
+## Scripted and headless use
+
+`--headless` runs without a window and without the real-time frame limit.
+`--press CYCLE KEY` holds a key for 100 ms of CPU time from the given CPU
+cycle, up to 32 presses. Key names come from `N-GAGE-QD-emu keys`.
+`--card-toggle CYCLE` ejects/inserts the card at a cycle, up to 16 times.
+`--screenshot FILE.bmp` saves the final 176x208 framebuffer.
+
+Example: boot from a fresh C: image, capture a screenshot at 3 G cycles,
+with the Menu key pressed at 3.1 G cycles:
+
+```sh
+N-GAGE-QD-emu run --headless --fresh --cycles 3000000000 \
+  --press 3100000000 menu --screenshot shot.bmp path/to/card
+```
+
+## Flash and state
+
+Phone writes are stored next to the installed firmware in
+`FLASH-CHANGES.BIN` (64 KiB blocks that differ from `FLASH.BIN`) and
+restored on the next run. `run --fresh` ignores those changes and keeps
+nothing from the run. Installing firmware replaces `FLASH.BIN` and deletes
+`FLASH-CHANGES.BIN`.
+
+## Profiling and tracing
+
+`--verbose` logs device and chip activity. `--trace` logs every
+instruction; `--trace-from N` starts instruction tracing at a cycle.
+`--lenient` continues past unmapped guest accesses instead of stopping.
+`--screenshot` records the final LCD frame as a BMP file.

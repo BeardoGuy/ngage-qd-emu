@@ -1,0 +1,36 @@
+/* N-GAGE-QD-emu: the memory card's CID (card identification register).
+ *
+ * 16 bytes, most significant first, as the card sends it (MultiMediaCard
+ * system specification 3.x, CID register):
+ *   byte 0      MID  manufacturer ID
+ *   bytes 1-2   OID  OEM/application ID
+ *   bytes 3-8   PNM  product name, 6 ASCII characters
+ *   byte 9      PRV  product revision (BCD n.m)
+ *   bytes 10-13 PSN  serial number
+ *   byte 14     MDT  manufacturing date: month in the high 4 bits, year
+ *                    since 1997 in the low 4 bits
+ *   byte 15     CRC7 of bytes 0-14 in bits 7-1, bit 0 always 1
+ * Copy-protected N-Gage game cards are tied to their card's CID. The MMC
+ * controller is not modelled yet; the machine holds the CID for it. */
+#ifndef NG_MMCCID_H
+#define NG_MMCCID_H
+
+#include "ng_types.h"
+
+#define NG_CID_BYTES 16
+
+/* Default: MID 0, OID "NG", name "NGEMU ", revision 1.0, serial 1,
+ * made January 2003 (the N-Gage's launch year), with its CRC. */
+extern const u8 ng_cid_default[NG_CID_BYTES];
+
+/* CRC7 (x^7 + x^3 + 1) of n bytes, as the card computes it. */
+u8 ng_crc7(const u8 *p, int n);
+
+/* Parses 32 hex digits (or 30: the CRC byte is added). Spaces, dashes and
+ * colons are ignored. Returns 1, or 0 with a reason in err. */
+int ng_cid_parse(const char *text, u8 out[NG_CID_BYTES], char *err, int errlen);
+
+/* 32 hex digits and a decoded summary, for display. */
+void ng_cid_format(const u8 cid[NG_CID_BYTES], char hex[2 * NG_CID_BYTES + 1], char *desc, int desclen);
+
+#endif

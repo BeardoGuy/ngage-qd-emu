@@ -1,0 +1,5 @@
+# Generated files: regenerate them instead of formatting them.
+src/frontend/frame_png.h
+tests/test_programs.h
+src/core/c55x_ops.h
+src/core/c5509_regs.h

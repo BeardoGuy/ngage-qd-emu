@@ -1,0 +1,40 @@
+#ifndef NG_TEST_H
+#define NG_TEST_H
+
+#include "arm920t.h"
+#include "bus.h"
+
+#define TEST_RAM_SIZE 0x10000u
+
+typedef struct TestRig
+{
+    NgBus bus;
+    ArmCpu cpu;
+    u8 ram[TEST_RAM_SIZE];
+} TestRig;
+
+extern int g_failures;
+extern int g_checks;
+
+/* Loads prog at address 0 and runs until the CPU spins on "b ." */
+void rig_run(TestRig *t, const unsigned char *prog, size_t size);
+u32 rig_word(TestRig *t, u32 addr);
+
+#define CHECK_EQ(name, got, want) check_eq(__FILE__, __LINE__, name, (u32)(got), (u32)(want))
+void check_eq(const char *file, int line, const char *name, u32 got, u32 want);
+
+void test_cpu(void);
+void test_mmu(void);
+void test_imei(void);
+void test_mmccid(void);
+void test_mmc(void);
+void test_nokiafw(void);
+void test_flash(void);
+void test_simcard(void);
+void test_c55x(void);
+void test_c5509(void);
+void test_tone(void);
+void test_cell(void);
+void test_model(void);
+
+#endif

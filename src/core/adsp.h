@@ -1,0 +1,83 @@
+/* N-GAGE-QD-emu: the audio DSP ("ADSP"), a TI TMS320DA250 (C55x core) with a
+ * flash of its own.
+ *
+ * [manual] The NEM-4 service manual: TMS320DA250 for MP3/AAC, USB and MMC,
+ * its own 16 Mbit flash, 12 MHz clock.
+ * [IMG] The 4.03 image (E403A400H450.USB in the Phoenix data package, the
+ * package's AdspFile) is that flash's contents: 1.4 MB; its flash driver
+ * names Intel GT28F160B3T and ST M28W160BT/CT (16 Mbit, 16-bit, top boot);
+ * code at byte 0x1000 starts with a C55x-style interrupt vector table;
+ * strings are UTF-16 big-endian (C55x words); it carries its version as
+ * "ENOS4.00-ADSP4.00-HH4.50" and TI's CSL 1.05 (Nov 2001).
+ * [HYP] The file is the flash from offset 0 on; the rest reads erased.
+ *
+ * The flash's layout [IMG]: 0-ABh a header that reads random (a signature?);
+ * from 1000h a load table of blocks { 32-bit word address, 32-bit word
+ * count, the words }, big-endian, ending in erased flash (FFFFFFFFh) at
+ * 17698h; the first block is the interrupt vector table (80h words to word
+ * 80h, byte 100h); code that runs from the flash itself from 41200h on.
+ * [HYP] At reset the DA250's boot ROM (not public) copies the load table into
+ * RAM and takes the reset vector it loaded: the reset code (441200h) calls
+ * into a loaded block within its first ten instructions. ng_adsp_boot does
+ * the same.
+ *
+ * The core runs on its own (N-GAGE-QD-emu adsp) until it meets something not
+ * modelled; asic.c still plays the DSP's side towards the MCU. */
+#ifndef NG_ADSP_H
+#define NG_ADSP_H
+
+#include "c5509.h"
+#include "c55x.h"
+#include "ng_types.h"
+
+#include <stddef.h>
+
+#define NG_ADSP_FLASH_SIZE 0x00200000u /* 16 Mbit */
+
+typedef struct NgAdspInfo
+{
+    char version[64]; /* e.g. "ENOS4.00-ADSP4.00-HH4.50" */
+} NgAdspInfo;
+
+#define NG_ADSP_TABLE 0x1000u /* the load table's flash offset */
+
+/* Discovery: unmodelled I/O ports act as plain storage (reading back what
+ * was written, else 0) and every access is counted, to see which ports the
+ * firmware uses. Not the real hardware: for finding out what to model. */
+typedef struct NgAdspDiscovery
+{
+    u16 value[0x10000];
+    u32 reads[0x10000], writes[0x10000];
+    u64 first[0x10000]; /* cycle of the first access + 1, 0 for none */
+} NgAdspDiscovery;
+
+typedef struct NgAdsp
+{
+    u8 *flash; /* NG_ADSP_FLASH_SIZE bytes, NULL without an image */
+    u16 *ram;  /* C55X_RAM_WORDS, after ng_adsp_boot */
+    C55x cpu;
+    NgC5509 *io;               /* the peripherals, after ng_adsp_boot */
+    int io_log;                /* log every I/O access (NG_LOG_INFO) */
+    int flash_cmd;             /* the flash chip's mode: 0xFF read array */
+    NgAdspDiscovery *discover; /* set by the caller to discover; owned by it */
+} NgAdsp;
+
+/* Checks that a file is an ADSP flash image. Returns 1, or 0 with a
+ * reason in err. */
+int ng_adsp_check(const u8 *file, size_t size, NgAdspInfo *info, char *err, int errlen);
+
+/* Gives the ADSP its flash contents (a file that passed ng_adsp_check).
+ * Returns 0 when out of memory. */
+int ng_adsp_load(NgAdsp *d, const u8 *file, size_t size);
+void ng_adsp_free(NgAdsp *d);
+
+/* Resets the DSP and does what its boot ROM does [HYP]: loads the load
+ * table into RAM and starts at the reset vector the table's first block
+ * put at byte address 100h (word 80h). Returns 0 with a reason in err. */
+int ng_adsp_boot(NgAdsp *d, char *err, int errlen);
+
+/* Runs the DSP and its peripherals for up to budget cycles, raising the
+ * peripherals' interrupts on the cycle they happen. */
+C55xStop ng_adsp_run(NgAdsp *d, u64 budget);
+
+#endif
