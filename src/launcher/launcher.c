@@ -22,6 +22,7 @@ enum
     CTRL_FULLSCREEN = 0,
     CTRL_LCD_ONLY,
     CTRL_LCD_FIT,
+    CTRL_DEBUG_WINDOW,
     CTRL_SCALE_MINUS,
     CTRL_SCALE_PLUS,
     CTRL_CARD_NONE,
@@ -46,6 +47,7 @@ typedef struct Launcher
     int fullscreen;
     int lcd_only;
     int lcd_fit;
+    int debug_window;
     int scale;
     int card_mode;
     int writable;
@@ -165,7 +167,7 @@ static void load_config(Launcher *l)
         return;
     }
     {
-        char *copy = (char *)malloc(size + 1);
+        char *copy = (char *)SDL_malloc(size + 1);
         if (!copy) {
             SDL_free(data);
             return;
@@ -195,6 +197,9 @@ static void load_config(Launcher *l)
             found = 1;
         } else if (!strncmp(line, "lcd_fit=", 8)) {
             l->lcd_fit = atoi(line + 8) != 0;
+            found = 1;
+        } else if (!strncmp(line, "debug_window=", 13)) {
+            l->debug_window = atoi(line + 13) != 0;
             found = 1;
         } else if (!strncmp(line, "scale=", 6)) {
             l->scale = atoi(line + 6);
@@ -235,10 +240,10 @@ static void save_config(const Launcher *l)
         return;
     }
     len = (size_t)SDL_snprintf(text, sizeof text,
-                               "fullscreen=%d\nlcd_only=%d\nlcd_fit=%d\nscale=%d\ncard_mode=%d\n"
-                               "writable=%d\ncard_path=%s\n",
-                               l->fullscreen, l->lcd_only, l->lcd_fit, l->scale, l->card_mode,
-                               l->writable, l->card_path);
+                               "fullscreen=%d\nlcd_only=%d\nlcd_fit=%d\ndebug_window=%d\n"
+                               "scale=%d\ncard_mode=%d\nwritable=%d\ncard_path=%s\n",
+                               l->fullscreen, l->lcd_only, l->lcd_fit, l->debug_window,
+                               l->scale, l->card_mode, l->writable, l->card_path);
     if (len >= sizeof text) {
         return;
     }
@@ -386,6 +391,7 @@ static int build_layout(UiRect *rects)
     ADD_RECT(CTRL_FULLSCREEN, 20, 82, 356, 24);
     ADD_RECT(CTRL_LCD_ONLY, 20, 108, 372, 24);
     ADD_RECT(CTRL_LCD_FIT, 20, 134, 456, 24);
+    ADD_RECT(CTRL_DEBUG_WINDOW, 276, 156, 244, 32);
     ADD_RECT(CTRL_SCALE_MINUS, 128, 160, 24, 24);
     ADD_RECT(CTRL_SCALE_PLUS, 214, 160, 24, 24);
     ADD_RECT(CTRL_CARD_NONE, 20, 242, 104, 24);
@@ -460,6 +466,10 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
 
     draw_check(ren, 24, 136, 16, l->lcd_fit, hover == CTRL_LCD_FIT);
     draw_text(ren, 48, 136, 2, "LCD fit (stretch to fill)");
+
+    draw_check(ren, 280, 160, 16, l->debug_window, hover == CTRL_DEBUG_WINDOW);
+    SDL_SetRenderDrawColor(ren, 226, 232, 240, 255);
+    draw_text(ren, 304, 164, 2, "Debug window");
 
     SDL_SetRenderDrawColor(ren, 203, 213, 225, 255);
     draw_text(ren, 24, 164, 2, "Scale");
@@ -587,6 +597,9 @@ static int launch_emulator(Launcher *l)
     } else if (l->lcd_fit) {
         args[n++] = "--lcd-fit";
     }
+    if (l->debug_window) {
+        args[n++] = "--debug-window";
+    }
     if (l->scale != 1) {
         SDL_snprintf(scale_buf, sizeof scale_buf, "%d", l->scale);
         args[n++] = "--scale";
@@ -695,6 +708,10 @@ int main(int argc, char **argv)
                             if (l.lcd_fit) {
                                 l.lcd_only = 0;
                             }
+                            clear_error(&l);
+                            break;
+                        case CTRL_DEBUG_WINDOW:
+                            l.debug_window = !l.debug_window;
                             clear_error(&l);
                             break;
                         case CTRL_SCALE_MINUS:

@@ -75,11 +75,14 @@ folder as `N-GAGE-QD-emu.exe` and run it to choose:
 - fullscreen
 - LCD-only (no bezel) or LCD-fit (stretched/letterboxed)
 - window scale (1x-4x)
+- debug window (opens a separate console window with the emulator log)
 - MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
 - writable folder card (`--mmc-writable`)
 
 Click **Launch N-GAGE-QD-emu** to start the existing emulator executable
-with those options. The launcher remembers the last settings and, if no
+with those options. The launcher is a GUI-subsystem program, so it does not
+open a console of its own; the debug window option passes `--debug-window`
+to the emulator. The launcher remembers the last settings and, if no
 configuration exists, picks up `work/ngage-app` when that folder is next to
 the source tree.
 

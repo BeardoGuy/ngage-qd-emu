@@ -17,6 +17,13 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +70,7 @@ static void usage(void)
             "  --imei IMEI      use this IMEI for this run only\n"
             "  --cid CID        use this memory card CID for this run only\n"
             "  --mmc-writable   write changed/new files back to folder cards at exit\n"
+            "  --debug-window   open a separate console window for log output (Windows)\n"
             "  --wav FILE       record the phone's sound (16-bit mono 48 kHz) to FILE\n"
             "  --card-toggle N  eject/insert the MMC card at CPU cycle N (repeatable,\n"
             "                   up to 16; for scripted RH-29 hot-swap tests)\n"
@@ -84,6 +92,29 @@ static void log_sink(NgLogLevel level, const char *msg)
 {
     static const char *tag[] = { "error", "warn", "info", "debug", "trace" };
     fprintf(level <= NG_LOG_WARN ? stderr : stdout, "[%s] %s\n", tag[level], msg);
+}
+
+/* Give the process a console of its own when a launcher or another GUI
+ * program started it without one, so --debug-window shows the log output. */
+static void debug_window_open(void)
+{
+#ifdef _WIN32
+    if (!GetConsoleWindow()) {
+        /* A CREATE_NO_WINDOW process has no console window but still needs
+         * its hidden console released before a visible one can be allocated. */
+        FreeConsole();
+        if (!AllocConsole()) {
+            return;
+        }
+        SetConsoleTitleA("N-GAGE-QD-emu debug window");
+        SetConsoleOutputCP(CP_UTF8);
+        freopen("CONOUT$", "w", stdout);
+        freopen("CONOUT$", "w", stderr);
+        freopen("CONIN$", "r", stdin);
+        setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
+#endif
 }
 
 /* Directory the installed ROM lives in, with a trailing separator.
@@ -927,6 +958,12 @@ static int cmd_run(int argc, char **argv)
     memset(&slot, 0, sizeof slot);
     memset(&card, 0, sizeof card);
     for (i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--debug-window")) {
+            debug_window_open();
+            break;
+        }
+    }
+    for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--headless")) {
             opt.headless = 1;
         } else if (!strcmp(argv[i], "--trace")) {
@@ -942,6 +979,8 @@ static int cmd_run(int argc, char **argv)
             fresh = 1;
         } else if (!strcmp(argv[i], "--mmc-writable")) {
             writable = 1;
+        } else if (!strcmp(argv[i], "--debug-window")) {
+            /* The console was opened before option parsing. */
         } else if (!strcmp(argv[i], "--fullscreen")) {
             opt.fullscreen = 1;
         } else if (!strcmp(argv[i], "--lcd-only")) {

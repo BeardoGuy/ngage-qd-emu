@@ -51,12 +51,16 @@ project includes no firmware or games.
 
 `launcher` is a separate small GUI front end that starts the emulator
 executable in the same folder. It provides checkboxes for fullscreen,
-LCD-only, LCD-fit, window scale, MMC mode (empty slot, folder, or AaruFormat
-image), Browse and Writable folder, plus **Launch N-GAGE-QD-emu** and
-**Quit** buttons. `Enter` launches and `Escape` quits. Settings are kept in
-`launcher.cfg` in the emulator's data directory.
+LCD-only, LCD-fit, window scale, debug window, MMC mode (empty slot, folder,
+or AaruFormat image), Browse and Writable folder, plus **Launch
+N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and `Escape` quits.
+Settings are kept in `launcher.cfg` in the emulator's data directory.
 
-The existing command-line executable is unchanged; the launcher simply runs
+On Windows the launcher is a GUI-subsystem program, so it does not open a
+command shell window of its own. The **Debug window** option passes
+`--debug-window` to the emulator, which opens a separate console window for
+the emulator log even when launched without a console. The emulator's CLI
+and normal behavior are unchanged; the launcher simply runs
 `N-GAGE-QD-emu.exe run` with the selected options and card path.
 
 ## Commands
@@ -87,6 +91,7 @@ an empty MMC slot.
 --imei IMEI        use this IMEI for this run only
 --cid CID          use this memory card CID for this run only
 --mmc-writable     write changed/new files back to folder cards at exit
+--debug-window     open a separate console window for the emulator log (Windows)
 --wav FILE         record phone sound (16-bit mono 48 kHz) to FILE
 --card-toggle N    eject/insert the MMC card at CPU cycle N (repeatable, up to 16)
 --press C KEY      headless: hold KEY from CPU cycle C for 100 ms (repeatable, up to 32)

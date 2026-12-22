@@ -114,7 +114,15 @@ endif()
 target_compile_options(N-GAGE-QD-emu PRIVATE ${NGEMU_WARN})
 
 # Small GUI launcher for the emulator (separate from the existing exe).
-add_executable(launcher src/launcher/launcher.c)
+if(WIN32)
+  add_executable(launcher WIN32 src/launcher/launcher.c)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
+    # Zig's cc driver does not always honor -mwindows; set the PE subsystem explicitly.
+    target_link_options(launcher PRIVATE "-Wl,--subsystem,windows")
+  endif()
+else()
+  add_executable(launcher src/launcher/launcher.c)
+endif()
 target_link_libraries(launcher PRIVATE SDL3::SDL3-static)
 target_compile_options(launcher PRIVATE ${NGEMU_WARN})
 
