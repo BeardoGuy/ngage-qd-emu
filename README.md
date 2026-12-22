@@ -1,0 +1,121 @@
+# N-GAGE-QD-emu
+
+[![Continuous Integration](https://github.com/BeardoGuy/ngage-qd-emu/actions/workflows/continuous-integration.yml/badge.svg?branch=main)](https://github.com/BeardoGuy/ngage-qd-emu/actions/workflows/continuous-integration.yml)
+
+A Nokia N-Gage QD emulator for the RH-29 model (`WD2` / `STARLIGHT`),
+running Symbian OS 6.1 / Series 60 v1. It boots the genuine RH-29 v4.10 or
+v4.60 system ROM on an emulated ARM920T (TI ARM915T) and emulates the N-Gage
+QD hardware underneath.
+
+![Screenshot: Asphalt Urban GT](media/screenshot-asphalt.png)
+
+## Status
+
+It boots to the setup and home screens and runs games from a memory card.
+Tested with *Asphalt Urban GT* and *Asphalt 2* from a folder card.
+
+| Part | Status |
+| --- | --- |
+| ARM9 processor (ARM, Thumb, MMU) | Done; instruction timing, caches, write buffer and memory timing modelled |
+| RH-29 ASIC, timers and interrupts | Done; LCD, keypad, MMC, audio and UEM paths modelled |
+| Screen | Works; RH-29 panel ID and 2A/2B/2C window protocol |
+| Keypad | Works; QD layout 3 D/E matrix |
+| Memory card (MMC) | Works; folder, zip and AaruFormat cards, ECP tokens, hot swap |
+| Audio DSP and sound | No separate ADSP on RH-29; tone/PCM/cell stand-in through UPP_WD2 MDI to UEM DAC |
+| SIM card | A made-up test card |
+| Phone network (cellular DSP) | Simulated cell; signal shows, no calls or SMS |
+| Bluetooth | LRB-4/MBT8016 stand-in only; no radio firmware yet |
+| Battery, charger, power sensors | Fixed values; UEM watchdog and power key modelled |
+| FM radio, USB, infrared | Not present on RH-29; no devices instantiated |
+
+Details: [Accuracy and limitations](docs/ACCURACY.md),
+[RH-29 hardware facts](docs/HARDWARE.md) and
+[Known issues](docs/KNOWN-ISSUES.md).
+
+## Download
+
+The [CI pre-release](https://github.com/BeardoGuy/ngage-qd-emu/releases/tag/continuous-integration) contains the latest successful Windows x64 and Linux x64 builds from `main`. It is not an official release and contains no firmware or games.
+
+The Windows archive contains `N-GAGE-QD-emu.exe`, the license notices and README. The Windows source archive also contains the patched AaruFormat source used for that build. See [Building the project](docs/BUILD.md) for source builds.
+
+## Build
+
+Requirements:
+
+- CMake 3.16 or newer
+- A C99 compiler
+- Git
+- Ninja, or Visual Studio's CMake generator
+
+SDL3 and libaaruformat are fetched and linked statically by CMake.
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build
+```
+
+For a Visual Studio Release build:
+
+```sh
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release
+```
+
+See [Building the project](docs/BUILD.md) for Windows clang-cl/MinGW notes,
+libaaruformat options and profile-guided builds.
+
+## Install firmware
+
+Obtain the official firmware service package for the Nokia N-Gage QD
+(RH-29). The v4.10 and v4.60 packages are supported:
+
+| File | Role | MD5 |
+|---|---|---|
+| `RH2941.0C1` | v4.10 MCU | `2a01009c675dec5cfb4733b8f6fc9eb6` |
+| `RH2941.026` | v4.10 language pack | `b1abafcbfcf8d69472bf196638428ace` |
+| `RH2946.0C1` | v4.60 MCU | `d75d37cb4a3cffe48c881c1754de5810` |
+| `RH2946.0S5` | v4.60 language pack | `d65fdde7287947efb66cec137f1378e7` |
+
+```sh
+N-GAGE-QD-emu install <folder-containing-firmware>
+N-GAGE-QD-emu info
+```
+
+RH-29 has no separate audio DSP, so no `ADSP.USB` image is needed; the
+installer ignores and removes a stale one. This project does not include
+firmware or games.
+
+## Run
+
+```sh
+N-GAGE-QD-emu run                       # empty MMC slot
+N-GAGE-QD-emu run <folder-or-zip>       # memory card made from a folder or zip
+N-GAGE-QD-emu run <card.aaruf>          # AaruFormat memory card image
+N-GAGE-QD-emu run --lcd-only            # 176x208 LCD only, no bezel
+N-GAGE-QD-emu run --lcd-fit             # LCD only, stretched/letterboxed to fill
+```
+
+In a windowed run, `F9` ejects a present MMC card; when the slot is empty it
+opens a dark-themed dialog to attach an AaruFormat image (`.aaruf`) or a
+folder card (up to 1 GB).
+
+See [Running and using N-GAGE-QD-emu](docs/USAGE.md) for command-line
+options, controls, firmware installation, memory cards, LCD-only modes,
+sound, scripted input and troubleshooting.
+
+## Documentation
+
+- [Build guide](docs/BUILD.md)
+- [Usage guide](docs/USAGE.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Accuracy and limitations](docs/ACCURACY.md)
+- [RH-29 hardware facts](docs/HARDWARE.md)
+- [Known issues](docs/KNOWN-ISSUES.md)
+- [RH-29 port and technical notes](docs/RH29_EMU_NOTES.md)
+
+## License
+
+Copyright 2026 BeardoGuy. Released under the MIT license. See
+[LICENSE.md](LICENSE.md).
