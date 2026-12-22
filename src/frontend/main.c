@@ -418,11 +418,11 @@ static int install_firmware(Input *in, int n, NgModel *installed_model)
         }
     }
     if (mcu < 0) {
-        fprintf(stderr, "the MCU file is missing (for V4.03: nem440.3c1)\n");
+        fprintf(stderr, "the MCU file is missing (v4.10: RH2941.0C1; v4.60: RH2946.0C1)\n");
         return 1;
     }
     if (!packs) {
-        fprintf(stderr, "the language pack is missing (for V4.03: nem440.326); the phone needs both\n");
+        fprintf(stderr, "the language pack is missing (v4.10: RH2941.026; v4.60: RH2946.0S5); the phone needs both\n");
         return 1;
     }
     image = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);
@@ -650,7 +650,7 @@ static u8 *load_installed_flash(int *from_rom)
     data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
     SDL_free(path);
     if (!data) {
-        fprintf(stderr, "no firmware installed. Run: N-GAGE-QD-emu install <folder with nem440.3c1 and nem440.326>\n");
+        fprintf(stderr, "no firmware installed. Run: N-GAGE-QD-emu install <folder with RH2941.0C1 and RH2941.026>\n");
         return NULL;
     }
     /* A SYM.ROM dump: its first 8 MB go into the first chip. */
