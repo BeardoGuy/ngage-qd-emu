@@ -15,7 +15,7 @@
 #include <string.h>
 
 #define WIN_W 540
-#define WIN_H 460
+#define WIN_H 490
 
 enum
 {
@@ -23,6 +23,9 @@ enum
     CTRL_LCD_ONLY,
     CTRL_LCD_FIT,
     CTRL_DEBUG_WINDOW,
+    CTRL_FILTER_PREV,
+    CTRL_FILTER_CYCLE,
+    CTRL_FILTER_NEXT,
     CTRL_SCALE_MINUS,
     CTRL_SCALE_PLUS,
     CTRL_CARD_NONE,
@@ -50,6 +53,7 @@ typedef struct Launcher
     int lcd_only;
     int lcd_fit;
     int debug_window;
+    int filter;
     int scale;
     int card_mode;
     int writable;
@@ -76,6 +80,19 @@ typedef struct UiRect
 } UiRect;
 
 static const char *const k_button_launch = "Launch N-GAGE-QD-emu";
+static const char *const k_filter_names[] = {
+    "nearest", "linear", "dot_mobile", "dotpsp_color_mobile", "lcd_grid", "grayscale"
+};
+static const char *const k_filter_labels[] = {
+    "Nearest (off)", "Linear", "Dot (mobile)", "Dot PSP Color", "LCD grid", "Grayscale"
+};
+#define FILTER_COUNT ((int)(sizeof k_filter_names / sizeof k_filter_names[0]))
+
+/* Scaling filters only become visible once the 176x208 LCD is upscaled. */
+static int filter_needs_upscale(int filter)
+{
+    return filter == 1 || filter == 2 || filter == 3 || filter == 4;
+}
 
 static void set_error(Launcher *l, const char *fmt, const char *a, const char *b)
 {
@@ -227,6 +244,15 @@ static void load_config(Launcher *l)
         } else if (!strncmp(line, "debug_window=", 13)) {
             l->debug_window = atoi(line + 13) != 0;
             found = 1;
+        } else if (!strncmp(line, "filter=", 7)) {
+            int k;
+            for (k = 0; k < FILTER_COUNT; k++) {
+                if (!strcmp(line + 7, k_filter_names[k])) {
+                    l->filter = k;
+                    found = 1;
+                    break;
+                }
+            }
         } else if (!strncmp(line, "scale=", 6)) {
             l->scale = atoi(line + 6);
             found = 1;
@@ -246,6 +272,9 @@ static void load_config(Launcher *l)
     (void)found;
     if (l->scale < 1 || l->scale > 4) {
         l->scale = 1;
+    }
+    if (l->filter < 0 || l->filter >= FILTER_COUNT) {
+        l->filter = 0;
     }
     if (l->card_mode < CARD_NONE || l->card_mode > CARD_AARUF) {
         l->card_mode = CARD_NONE;
@@ -267,9 +296,10 @@ static void save_config(const Launcher *l)
     }
     len = (size_t)SDL_snprintf(text, sizeof text,
                                "fullscreen=%d\nlcd_only=%d\nlcd_fit=%d\ndebug_window=%d\n"
-                               "scale=%d\ncard_mode=%d\nwritable=%d\ncard_path=%s\n",
+                               "filter=%s\nscale=%d\ncard_mode=%d\nwritable=%d\ncard_path=%s\n",
                                l->fullscreen, l->lcd_only, l->lcd_fit, l->debug_window,
-                               l->scale, l->card_mode, l->writable, l->card_path);
+                               k_filter_names[l->filter], l->scale, l->card_mode, l->writable,
+                               l->card_path);
     if (len >= sizeof text) {
         return;
     }
@@ -458,17 +488,20 @@ static int build_layout(UiRect *rects)
     ADD_RECT(CTRL_LCD_ONLY, 20, 108, 372, 24);
     ADD_RECT(CTRL_LCD_FIT, 20, 134, 456, 24);
     ADD_RECT(CTRL_DEBUG_WINDOW, 276, 156, 244, 32);
+    ADD_RECT(CTRL_FILTER_PREV, 126, 189, 26, 26);
+    ADD_RECT(CTRL_FILTER_CYCLE, 158, 188, 244, 28);
+    ADD_RECT(CTRL_FILTER_NEXT, 408, 189, 26, 26);
     ADD_RECT(CTRL_SCALE_MINUS, 128, 160, 24, 24);
     ADD_RECT(CTRL_SCALE_PLUS, 214, 160, 24, 24);
-    ADD_RECT(CTRL_CARD_NONE, 20, 242, 104, 24);
-    ADD_RECT(CTRL_CARD_FOLDER, 132, 242, 132, 24);
-    ADD_RECT(CTRL_CARD_AARUF, 276, 242, 228, 24);
-    ADD_RECT(CTRL_CARD_BROWSE, 394, 272, 118, 24);
-    ADD_RECT(CTRL_CARD_WRITABLE, 20, 300, 390, 22);
-    ADD_RECT(CTRL_ROM_FOLDER, 192, 366, 172, 28);
-    ADD_RECT(CTRL_ROM_FILES, 372, 366, 156, 28);
-    ADD_RECT(CTRL_LAUNCH, 12, 408, 392, 40);
-    ADD_RECT(CTRL_QUIT, 414, 408, 114, 40);
+    ADD_RECT(CTRL_CARD_NONE, 20, 272, 104, 24);
+    ADD_RECT(CTRL_CARD_FOLDER, 132, 272, 132, 24);
+    ADD_RECT(CTRL_CARD_AARUF, 276, 272, 228, 24);
+    ADD_RECT(CTRL_CARD_BROWSE, 394, 302, 118, 24);
+    ADD_RECT(CTRL_CARD_WRITABLE, 20, 330, 390, 22);
+    ADD_RECT(CTRL_ROM_FOLDER, 192, 396, 172, 28);
+    ADD_RECT(CTRL_ROM_FILES, 372, 396, 156, 28);
+    ADD_RECT(CTRL_LAUNCH, 12, 438, 392, 40);
+    ADD_RECT(CTRL_QUIT, 414, 438, 114, 40);
 #undef ADD_RECT
     return n;
 }
@@ -521,8 +554,8 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
     draw_text(ren, 16, 34, 1, subtitle);
 
     /* Display panel */
-    fill_rect(ren, 10, 50, 520, 150, 70, 79, 94);
-    fill_rect(ren, 11, 51, 518, 148, 30, 33, 40);
+    fill_rect(ren, 10, 50, 520, 180, 70, 79, 94);
+    fill_rect(ren, 11, 51, 518, 178, 30, 33, 40);
     fill_rect(ren, 11, 51, 518, 22, 38, 43, 52);
     fill_rect(ren, 11, 72, 518, 1, 59, 130, 246);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
@@ -562,24 +595,47 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
     draw_text(ren, 222, 164, 2, "+");
 
-    /* MMC panel */
-    fill_rect(ren, 10, 206, 520, 128, 70, 79, 94);
-    fill_rect(ren, 11, 207, 518, 126, 30, 33, 40);
-    fill_rect(ren, 11, 207, 518, 22, 38, 43, 52);
-    fill_rect(ren, 11, 228, 518, 1, 59, 130, 246);
+    SDL_SetRenderDrawColor(ren, 203, 213, 225, 255);
+    draw_text(ren, 24, 192, 2, "Filter");
+    fill_rect(ren, 126, 189, 26, 26, hover == CTRL_FILTER_PREV ? 37 : 45,
+              hover == CTRL_FILTER_PREV ? 99 : 50, hover == CTRL_FILTER_PREV ? 235 : 60);
+    frame_rect(ren, 126, 189, 26, 26, hover == CTRL_FILTER_PREV ? 147 : 86,
+               hover == CTRL_FILTER_PREV ? 197 : 96, hover == CTRL_FILTER_PREV ? 253 : 112);
+    fill_rect(ren, 158, 188, 244, 28, hover == CTRL_FILTER_CYCLE ? 37 : 45,
+              hover == CTRL_FILTER_CYCLE ? 99 : 50, hover == CTRL_FILTER_CYCLE ? 235 : 60);
+    frame_rect(ren, 158, 188, 244, 28, hover == CTRL_FILTER_CYCLE ? 147 : 86,
+               hover == CTRL_FILTER_CYCLE ? 197 : 96, hover == CTRL_FILTER_CYCLE ? 253 : 112);
+    fill_rect(ren, 408, 189, 26, 26, hover == CTRL_FILTER_NEXT ? 37 : 45,
+              hover == CTRL_FILTER_NEXT ? 99 : 50, hover == CTRL_FILTER_NEXT ? 235 : 60);
+    frame_rect(ren, 408, 189, 26, 26, hover == CTRL_FILTER_NEXT ? 147 : 86,
+               hover == CTRL_FILTER_NEXT ? 197 : 96, hover == CTRL_FILTER_NEXT ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 24, 212, 2, "MMC card");
+    draw_text(ren, 134, 194, 2, "<");
+    {
+        const char *label = k_filter_labels[l->filter];
+        int tw = (int)strlen(label) * 16;
+        draw_text(ren, (float)(158 + (244 - tw) / 2), 194, 2, label);
+    }
+    draw_text(ren, 416, 194, 2, ">");
 
-    draw_check(ren, 24, 244, 16, l->card_mode == CARD_NONE, hover == CTRL_CARD_NONE);
+    /* MMC panel */
+    fill_rect(ren, 10, 236, 520, 128, 70, 79, 94);
+    fill_rect(ren, 11, 237, 518, 126, 30, 33, 40);
+    fill_rect(ren, 11, 237, 518, 22, 38, 43, 52);
+    fill_rect(ren, 11, 258, 518, 1, 59, 130, 246);
+    SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
+    draw_text(ren, 24, 242, 2, "MMC card");
+
+    draw_check(ren, 24, 274, 16, l->card_mode == CARD_NONE, hover == CTRL_CARD_NONE);
     SDL_SetRenderDrawColor(ren, 226, 232, 240, 255);
-    draw_text(ren, 48, 244, 2, "None");
-    draw_check(ren, 136, 244, 16, l->card_mode == CARD_FOLDER, hover == CTRL_CARD_FOLDER);
-    draw_text(ren, 160, 244, 2, "Folder");
-    draw_check(ren, 280, 244, 16, l->card_mode == CARD_AARUF, hover == CTRL_CARD_AARUF);
-    draw_text(ren, 304, 244, 2, "Aaruf image");
+    draw_text(ren, 48, 274, 2, "None");
+    draw_check(ren, 136, 274, 16, l->card_mode == CARD_FOLDER, hover == CTRL_CARD_FOLDER);
+    draw_text(ren, 160, 274, 2, "Folder");
+    draw_check(ren, 280, 274, 16, l->card_mode == CARD_AARUF, hover == CTRL_CARD_AARUF);
+    draw_text(ren, 304, 274, 2, "Aaruf image");
 
-    fill_rect(ren, 24, 272, 362, 24, 20, 22, 28);
-    frame_rect(ren, 24, 272, 362, 24, 75, 85, 99);
+    fill_rect(ren, 24, 302, 362, 24, 20, 22, 28);
+    frame_rect(ren, 24, 302, 362, 24, 75, 85, 99);
     if (l->card_path[0]) {
         size_t len = strlen(l->card_path);
         if (len > 43) {
@@ -596,63 +652,63 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
     }
     SDL_SetRenderDrawColor(ren, l->card_mode == CARD_NONE ? 100 : 203,
                            l->card_mode == CARD_NONE ? 116 : 213, l->card_mode == CARD_NONE ? 139 : 225, 255);
-    draw_text(ren, 30, 280, 1, path_text);
+    draw_text(ren, 30, 310, 1, path_text);
 
-    fill_rect(ren, 394, 272, 118, 24, hover == CTRL_CARD_BROWSE ? 37 : 45,
+    fill_rect(ren, 394, 302, 118, 24, hover == CTRL_CARD_BROWSE ? 37 : 45,
               hover == CTRL_CARD_BROWSE ? 99 : 50, hover == CTRL_CARD_BROWSE ? 235 : 60);
-    frame_rect(ren, 394, 272, 118, 24, hover == CTRL_CARD_BROWSE ? 147 : 86,
+    frame_rect(ren, 394, 302, 118, 24, hover == CTRL_CARD_BROWSE ? 147 : 86,
                hover == CTRL_CARD_BROWSE ? 197 : 96, hover == CTRL_CARD_BROWSE ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 405, 276, 2, "Browse");
+    draw_text(ren, 405, 306, 2, "Browse");
 
-    draw_check(ren, 24, 303, 12, l->writable && l->card_mode == CARD_FOLDER, hover == CTRL_CARD_WRITABLE);
+    draw_check(ren, 24, 333, 12, l->writable && l->card_mode == CARD_FOLDER, hover == CTRL_CARD_WRITABLE);
     SDL_SetRenderDrawColor(ren, l->card_mode == CARD_FOLDER ? 203 : 120,
                            l->card_mode == CARD_FOLDER ? 213 : 130, l->card_mode == CARD_FOLDER ? 225 : 145, 255);
-    draw_text(ren, 42, 305, 1, "Writable folder card (--mmc-writable)");
+    draw_text(ren, 42, 335, 1, "Writable folder card (--mmc-writable)");
 
     /* ROM firmware panel */
-    fill_rect(ren, 10, 340, 520, 60, 70, 79, 94);
-    fill_rect(ren, 11, 341, 518, 58, 30, 33, 40);
-    fill_rect(ren, 11, 341, 518, 22, 38, 43, 52);
-    fill_rect(ren, 11, 362, 518, 1, 59, 130, 246);
+    fill_rect(ren, 10, 370, 520, 60, 70, 79, 94);
+    fill_rect(ren, 11, 371, 518, 58, 30, 33, 40);
+    fill_rect(ren, 11, 371, 518, 22, 38, 43, 52);
+    fill_rect(ren, 11, 392, 518, 1, 59, 130, 246);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 24, 346, 2, "Install ROM");
+    draw_text(ren, 24, 376, 2, "Install ROM");
     if (l->rom_installed) {
         SDL_SetRenderDrawColor(ren, 134, 239, 172, 255);
-        draw_text(ren, 24, 376, 1, "Installed");
+        draw_text(ren, 24, 406, 1, "Installed");
     } else {
         SDL_SetRenderDrawColor(ren, 248, 113, 113, 255);
-        draw_text(ren, 24, 376, 1, "Not installed");
+        draw_text(ren, 24, 406, 1, "Not installed");
     }
-    fill_rect(ren, 192, 366, 172, 28, hover == CTRL_ROM_FOLDER ? 37 : 45,
+    fill_rect(ren, 192, 396, 172, 28, hover == CTRL_ROM_FOLDER ? 37 : 45,
               hover == CTRL_ROM_FOLDER ? 99 : 50, hover == CTRL_ROM_FOLDER ? 235 : 60);
-    frame_rect(ren, 192, 366, 172, 28, hover == CTRL_ROM_FOLDER ? 147 : 86,
+    frame_rect(ren, 192, 396, 172, 28, hover == CTRL_ROM_FOLDER ? 147 : 86,
                hover == CTRL_ROM_FOLDER ? 197 : 96, hover == CTRL_ROM_FOLDER ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 206, 372, 2, "Folder...");
-    fill_rect(ren, 372, 366, 156, 28, hover == CTRL_ROM_FILES ? 37 : 45,
+    draw_text(ren, 206, 402, 2, "Folder...");
+    fill_rect(ren, 372, 396, 156, 28, hover == CTRL_ROM_FILES ? 37 : 45,
               hover == CTRL_ROM_FILES ? 99 : 50, hover == CTRL_ROM_FILES ? 235 : 60);
-    frame_rect(ren, 372, 366, 156, 28, hover == CTRL_ROM_FILES ? 147 : 86,
+    frame_rect(ren, 372, 396, 156, 28, hover == CTRL_ROM_FILES ? 147 : 86,
                hover == CTRL_ROM_FILES ? 197 : 96, hover == CTRL_ROM_FILES ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 386, 372, 2, "Files...");
+    draw_text(ren, 386, 402, 2, "Files...");
 
     /* Bottom buttons */
-    fill_rect(ren, 12, 408, 392, 40, hover == CTRL_LAUNCH ? 37 : 30,
+    fill_rect(ren, 12, 438, 392, 40, hover == CTRL_LAUNCH ? 37 : 30,
               hover == CTRL_LAUNCH ? 99 : 64, hover == CTRL_LAUNCH ? 235 : 175);
-    frame_rect(ren, 12, 408, 392, 40, hover == CTRL_LAUNCH ? 147 : 86,
+    frame_rect(ren, 12, 438, 392, 40, hover == CTRL_LAUNCH ? 147 : 86,
                hover == CTRL_LAUNCH ? 197 : 96, hover == CTRL_LAUNCH ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
     {
         int tw = (int)strlen(k_button_launch) * 16;
-        draw_text(ren, 12 + (392 - tw) / 2, 420, 2, k_button_launch);
+        draw_text(ren, 12 + (392 - tw) / 2, 450, 2, k_button_launch);
     }
-    fill_rect(ren, 414, 408, 114, 40, hover == CTRL_QUIT ? 37 : 45,
+    fill_rect(ren, 414, 438, 114, 40, hover == CTRL_QUIT ? 37 : 45,
               hover == CTRL_QUIT ? 99 : 50, hover == CTRL_QUIT ? 235 : 60);
-    frame_rect(ren, 414, 408, 114, 40, hover == CTRL_QUIT ? 147 : 86,
+    frame_rect(ren, 414, 438, 114, 40, hover == CTRL_QUIT ? 147 : 86,
                hover == CTRL_QUIT ? 197 : 96, hover == CTRL_QUIT ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 439, 420, 2, "Quit");
+    draw_text(ren, 439, 450, 2, "Quit");
 
     (void)rects;
     (void)nrects;
@@ -759,7 +815,7 @@ static int install_rom(Launcher *l, char **paths, int count)
 
 static int launch_emulator(Launcher *l)
 {
-    const char *args[12];
+    const char *args[16];
     char scale_buf[8];
     int n = 0, result = 0;
     SDL_PropertiesID props;
@@ -805,6 +861,10 @@ static int launch_emulator(Launcher *l)
         SDL_snprintf(scale_buf, sizeof scale_buf, "%d", l->scale);
         args[n++] = "--scale";
         args[n++] = scale_buf;
+    }
+    if (l->filter != 0) {
+        args[n++] = "--filter";
+        args[n++] = k_filter_names[l->filter];
     }
     if (l->card_mode == CARD_FOLDER && l->writable) {
         args[n++] = "--mmc-writable";
@@ -858,6 +918,9 @@ int main(int argc, char **argv)
     }
     find_emulator(&l);
     load_config(&l);
+    if (filter_needs_upscale(l.filter) && l.scale == 1) {
+        l.scale = 2;
+    }
     guess_default_card(&l);
     l.rom_installed = firmware_installed();
     nrects = build_layout(rects);
@@ -914,6 +977,21 @@ int main(int argc, char **argv)
                             break;
                         case CTRL_DEBUG_WINDOW:
                             l.debug_window = !l.debug_window;
+                            clear_error(&l);
+                            break;
+                        case CTRL_FILTER_PREV:
+                            l.filter = (l.filter + FILTER_COUNT - 1) % FILTER_COUNT;
+                            if (filter_needs_upscale(l.filter) && l.scale == 1) {
+                                l.scale = 2;
+                            }
+                            clear_error(&l);
+                            break;
+                        case CTRL_FILTER_NEXT:
+                        case CTRL_FILTER_CYCLE:
+                            l.filter = (l.filter + 1) % FILTER_COUNT;
+                            if (filter_needs_upscale(l.filter) && l.scale == 1) {
+                                l.scale = 2;
+                            }
                             clear_error(&l);
                             break;
                         case CTRL_SCALE_MINUS:

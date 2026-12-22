@@ -67,6 +67,8 @@ static void usage(void)
             "  --fullscreen     start fullscreen (F11 toggles while running)\n"
             "  --lcd-only       show only the phone's screen, no bezel (small displays)\n"
             "  --lcd-fit        like --lcd-only, stretched to fill the display\n"
+            "  --filter NAME    LCD scaling filter: nearest, linear, dot_mobile,\n"
+            "                   dotpsp_color_mobile, lcd_grid, grayscale\n"
             "  --imei IMEI      use this IMEI for this run only\n"
             "  --cid CID        use this memory card CID for this run only\n"
             "  --mmc-writable   write changed/new files back to folder cards at exit\n"
@@ -987,6 +989,13 @@ static int cmd_run(int argc, char **argv)
             opt.lcd_only = 1;
         } else if (!strcmp(argv[i], "--lcd-fit")) {
             opt.lcd_fit = 1;
+        } else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
+            int f = ng_filter_parse(argv[++i]);
+            if (f < 0) {
+                fprintf(stderr, "unknown screen filter \"%s\"\n", argv[i]);
+                return 1;
+            }
+            opt.filter = (NgScreenFilter)f;
         } else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) {
             opt.max_cycles = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {

@@ -700,6 +700,157 @@ done:
     }
 }
 
+#define NG_FILTER_MAX_BANDS 8
+
+typedef struct FilterJob
+{
+    NgScreenFilter filter;
+    const uint16_t *src;
+    int src_w, src_h, scale;
+    uint8_t *dst;
+    int row0, row1;
+} FilterJob;
+
+typedef struct FilterPool FilterPool;
+
+typedef struct FilterWorker
+{
+    FilterPool *pool;
+    int index;
+} FilterWorker;
+
+struct FilterPool
+{
+    SDL_Mutex *mutex;
+    SDL_Condition *start;
+    SDL_Condition *done;
+    SDL_Thread *threads[NG_FILTER_MAX_BANDS];
+    FilterWorker workers[NG_FILTER_MAX_BANDS];
+    FilterJob jobs[NG_FILTER_MAX_BANDS];
+    int bands;
+    int worker_count;
+    int generation;
+    int pending;
+    int stop;
+};
+
+static int SDLCALL filter_worker_main(void *data)
+{
+    FilterWorker *w = (FilterWorker *)data;
+    FilterPool *p = w->pool;
+    int seen = 0;
+    for (;;) {
+        FilterJob job;
+        SDL_LockMutex(p->mutex);
+        while (!p->stop && p->generation == seen) {
+            SDL_WaitCondition(p->start, p->mutex);
+        }
+        if (p->stop) {
+            SDL_UnlockMutex(p->mutex);
+            break;
+        }
+        seen = p->generation;
+        job = p->jobs[w->index];
+        SDL_UnlockMutex(p->mutex);
+        ng_filter_apply_rows(job.filter, job.src, job.src_w, job.src_h, job.dst, job.scale,
+                             job.row0, job.row1);
+        SDL_LockMutex(p->mutex);
+        p->pending--;
+        if (p->pending == 0) {
+            SDL_SignalCondition(p->done);
+        }
+        SDL_UnlockMutex(p->mutex);
+    }
+    return 0;
+}
+
+static void filter_pool_init(FilterPool *p)
+{
+    int cores = SDL_GetNumLogicalCPUCores();
+    int total, i;
+    SDL_memset(p, 0, sizeof *p);
+    p->bands = 1;
+    if (cores < 1) {
+        cores = 1;
+    }
+    total = cores > NG_FILTER_MAX_BANDS ? NG_FILTER_MAX_BANDS : cores;
+    if (total <= 1) {
+        return;
+    }
+    p->mutex = SDL_CreateMutex();
+    p->start = SDL_CreateCondition();
+    p->done = SDL_CreateCondition();
+    if (!p->mutex || !p->start || !p->done) {
+        if (p->done) SDL_DestroyCondition(p->done);
+        if (p->start) SDL_DestroyCondition(p->start);
+        if (p->mutex) SDL_DestroyMutex(p->mutex);
+        SDL_memset(p, 0, sizeof *p);
+        p->bands = 1;
+        return;
+    }
+    for (i = 1; i < total; i++) {
+        p->workers[i].pool = p;
+        p->workers[i].index = i;
+        p->threads[i] = SDL_CreateThread(filter_worker_main, "ng-filter", &p->workers[i]);
+        if (!p->threads[i]) {
+            break;
+        }
+        p->worker_count++;
+    }
+    p->bands = p->worker_count + 1;
+}
+
+static void filter_pool_run(FilterPool *p, NgScreenFilter filter, const uint16_t *src, int sw, int sh,
+                            uint8_t *dst, int scale)
+{
+    int t;
+    if (p->worker_count <= 0) {
+        ng_filter_apply_rows(filter, src, sw, sh, dst, scale, 0, sh);
+        return;
+    }
+    for (t = 0; t < p->bands; t++) {
+        FilterJob *j = &p->jobs[t];
+        j->filter = filter;
+        j->src = src;
+        j->src_w = sw;
+        j->src_h = sh;
+        j->scale = scale;
+        j->dst = dst;
+        j->row0 = sh * t / p->bands;
+        j->row1 = sh * (t + 1) / p->bands;
+    }
+    SDL_LockMutex(p->mutex);
+    p->pending = p->worker_count;
+    p->generation++;
+    SDL_BroadcastCondition(p->start);
+    SDL_UnlockMutex(p->mutex);
+    ng_filter_apply_rows(filter, src, sw, sh, dst, scale, p->jobs[0].row0, p->jobs[0].row1);
+    SDL_LockMutex(p->mutex);
+    while (p->pending > 0) {
+        SDL_WaitCondition(p->done, p->mutex);
+    }
+    SDL_UnlockMutex(p->mutex);
+}
+
+static void filter_pool_destroy(FilterPool *p)
+{
+    int i;
+    if (!p->mutex) {
+        return;
+    }
+    SDL_LockMutex(p->mutex);
+    p->stop = 1;
+    SDL_BroadcastCondition(p->start);
+    SDL_UnlockMutex(p->mutex);
+    for (i = 1; i <= p->worker_count; i++) {
+        SDL_WaitThread(p->threads[i], NULL);
+    }
+    SDL_DestroyCondition(p->done);
+    SDL_DestroyCondition(p->start);
+    SDL_DestroyMutex(p->mutex);
+    SDL_memset(p, 0, sizeof *p);
+}
+
 int ng_host_run(NgMachine *m, const NgHostOptions *opt)
 {
     SDL_Window *win;
@@ -710,6 +861,13 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     double emu_ns = 0.0; /* emulated time so far, against start_ns */
     double title_emu_ns = 0.0;
     int scale = opt->scale > 0 ? opt->scale : 1;
+    NgScreenFilter filter = opt->filter;
+    int cpu_filter = ng_filter_is_cpu(filter);
+    SDL_Texture *filter_tex = NULL;
+    Uint8 *filter_pixels = NULL;
+    int filter_scale = 0;
+    int filter_warned = 0;
+    FilterPool filter_pool;
     /* LCD-only mode (small displays): no bezel, the picture is the 176x208 LCD. */
     const int lcd = opt->lcd_only || opt->lcd_fit;
     const int view_w = lcd ? NG_LCD_W : FRAME_W;
@@ -724,6 +882,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         return run_headless(m, opt);
     }
 
+    SDL_memset(&filter_pool, 0, sizeof filter_pool);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
         ng_log(NG_LOG_ERROR, "SDL_Init: %s", SDL_GetError());
         return 1;
@@ -751,13 +910,17 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     }
     SDL_SetDefaultTextureScaleMode(ren, SDL_SCALEMODE_NEAREST);
     tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_STREAMING, NG_LCD_W, NG_LCD_H);
-    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureScaleMode(tex, filter == NG_FILTER_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     frame = lcd ? NULL : load_frame(ren, &screen);
     if (lcd) {
         screen.x = 0.0f;
         screen.y = 0.0f;
         screen.w = NG_LCD_W;
         screen.h = NG_LCD_H;
+    }
+    if (cpu_filter) {
+        ng_filter_init();
+        filter_pool_init(&filter_pool);
     }
     /* Gamepads already plugged in arrive as GAMEPAD_ADDED events too. */
     ng_input_init(&input);
@@ -841,13 +1004,70 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
             title_ns = now;
             title_emu_ns = emu_ns;
         }
+        if (cpu_filter) {
+            int out_w = 0, out_h = 0, new_scale;
+            double sx, sy, vis_scale;
+            SDL_GetRenderOutputSize(ren, &out_w, &out_h);
+            if (out_w <= 0 || out_h <= 0) {
+                out_w = view_w;
+                out_h = view_h;
+            }
+            sx = (double)out_w / (double)view_w;
+            sy = (double)out_h / (double)view_h;
+            vis_scale = sx < sy ? sx : sy;
+            if (fit_mode == SDL_LOGICAL_PRESENTATION_INTEGER_SCALE) {
+                new_scale = (int)vis_scale;
+            } else {
+                new_scale = (int)(vis_scale + 0.5);
+            }
+            if (new_scale < 1) {
+                new_scale = 1;
+            }
+            if (new_scale > 4) {
+                new_scale = 4;
+            }
+            if (new_scale != filter_scale || !filter_tex) {
+                SDL_DestroyTexture(filter_tex);
+                SDL_free(filter_pixels);
+                filter_tex = NULL;
+                filter_pixels = NULL;
+                filter_pixels = (Uint8 *)SDL_malloc((size_t)NG_LCD_W * new_scale *
+                                                    (size_t)NG_LCD_H * new_scale * 4);
+                filter_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                               NG_LCD_W * new_scale, NG_LCD_H * new_scale);
+                if (!filter_pixels || !filter_tex) {
+                    if (!filter_warned) {
+                        ng_log(NG_LOG_WARN, "screen filter texture: %s", SDL_GetError());
+                        filter_warned = 1;
+                    }
+                    SDL_DestroyTexture(filter_tex);
+                    SDL_free(filter_pixels);
+                    filter_tex = NULL;
+                    filter_pixels = NULL;
+                    filter_scale = 0;
+                    cpu_filter = 0;
+                } else {
+                    filter_scale = new_scale;
+                }
+            }
+            if (filter_tex) {
+                SDL_SetTextureScaleMode(filter_tex, SDL_SCALEMODE_NEAREST);
+            }
+        }
         SDL_UpdateTexture(tex, NULL, m->framebuffer, NG_LCD_W * 2);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         if (frame) {
             SDL_RenderTexture(ren, frame, NULL, NULL);
         }
-        SDL_RenderTexture(ren, tex, NULL, &screen);
+        if (cpu_filter && filter_tex && filter_pixels) {
+            filter_pool_run(&filter_pool, filter, m->framebuffer, NG_LCD_W, NG_LCD_H,
+                            filter_pixels, filter_scale);
+            SDL_UpdateTexture(filter_tex, NULL, filter_pixels, NG_LCD_W * filter_scale * 4);
+            SDL_RenderTexture(ren, filter_tex, NULL, &screen);
+        } else {
+            SDL_RenderTexture(ren, tex, NULL, &screen);
+        }
         SDL_RenderPresent(ren);
         /* Caught up (or stopped): wait for the next host frame. */
         next_frame_ns += HOST_FRAME_NS;
@@ -860,7 +1080,10 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     }
     sound_close(&snd, m);
     ng_input_quit(&input);
+    filter_pool_destroy(&filter_pool);
     SDL_DestroyTexture(tex);
+    SDL_DestroyTexture(filter_tex);
+    SDL_free(filter_pixels);
     if (frame) {
         SDL_DestroyTexture(frame);
     }

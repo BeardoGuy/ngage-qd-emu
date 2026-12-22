@@ -3,6 +3,7 @@
 #define NG_HOST_H
 
 #include "cardslot.h"
+#include "filter.h"
 #include "machine.h"
 
 #define NG_HOST_CARD_TOGGLES 16
@@ -17,6 +18,7 @@ typedef struct NgHostOptions
     int fullscreen; /* start fullscreen (F11 toggles) */
     int lcd_only;   /* show only the 176x208 LCD, no bezel (integer scale) */
     int lcd_fit;    /* like lcd_only, stretched to fill the display (letterboxed) */
+    NgScreenFilter filter; /* screen scaling filter */
     const char *wav; /* also write the phone's sound to this WAV file; NULL: none */
     /* Headless/scripted MMC hot swap: toggle (eject or insert) the card at
      * these CPU cycles, in order. */

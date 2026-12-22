@@ -115,7 +115,8 @@ add_executable(N-GAGE-QD-emu
   src/frontend/fatimg.c
   src/frontend/zipread.c
   src/frontend/aaruimg.c
-  src/frontend/ecp.c)
+  src/frontend/ecp.c
+  src/frontend/filter.c)
 if(NGEMU_AARUFORMAT)
   # aaruformat first: its headers have a md5.h that our core's md5.h would shadow.
   target_link_libraries(N-GAGE-QD-emu PRIVATE aaruformat ngcore SDL3::SDL3-static)

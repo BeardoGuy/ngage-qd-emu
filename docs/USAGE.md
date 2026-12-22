@@ -51,11 +51,17 @@ project includes no firmware or games.
 
 `launcher` is a separate small GUI front end that starts the emulator
 executable in the same folder. It provides checkboxes for fullscreen,
-LCD-only, LCD-fit, window scale, debug window, MMC mode (empty slot, folder,
-or AaruFormat image), Browse and Writable folder, an **Install ROM** panel,
-plus **Launch N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and
-`Escape` quits. Settings are kept in `launcher.cfg` in the emulator's data
-directory.
+LCD-only, LCD-fit, window scale, debug window, a screen filter selector
+(`<`, clickable name, `>`), MMC mode (empty slot, folder, or AaruFormat
+image), Browse and Writable folder, an **Install ROM** panel, plus **Launch
+N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and `Escape` quits.
+Settings (including the selected filter) are kept in `launcher.cfg` in the
+emulator's data directory.
+
+Selecting a filter that is only visible once the 176x208 LCD is upscaled
+(`Linear`, `Dot (mobile)`, `Dot PSP Color`, `LCD grid`) automatically changes
+a 1x scale to 2x. Filters that need upscaling are also bumped to 2x when a
+saved configuration is loaded at 1x.
 
 The **Install ROM** panel shows **Installed** or **Not installed**. Use
 **Folder...** to pick the folder holding the two RH-29 service files, or
@@ -97,6 +103,8 @@ an empty MMC slot.
 --fullscreen       start fullscreen (F11 toggles while running)
 --lcd-only         show only the 176x208 LCD, no bezel (integer scale)
 --lcd-fit          like --lcd-only, stretched/letterboxed to fill the window
+--filter NAME      LCD scaling filter: nearest, linear, dot_mobile,
+                   dotpsp_color_mobile, lcd_grid, grayscale
 --imei IMEI        use this IMEI for this run only
 --cid CID          use this memory card CID for this run only
 --mmc-writable     write changed/new files back to folder cards at exit
@@ -123,6 +131,26 @@ an empty MMC slot.
 The F9 card-attachment dialog has a compact 1x layout with stacked
 full-width buttons in these modes, so the whole dialog fits inside the
 176x208 view. Mouse and keyboard controls both work.
+
+### Screen filters
+
+`--filter NAME` selects how the 176x208 LCD is scaled:
+
+| Name | Effect |
+|---|---|
+| `nearest` | pixel-perfect nearest-neighbour scaling (default) |
+| `linear` | bilinear smoothing |
+| `dot_mobile` | EKA2L1-style dot-matrix glow |
+| `dotpsp_color_mobile` | dot-matrix glow with PSP colour correction |
+| `lcd_grid` | subtle LCD pixel-grid effect |
+| `grayscale` | monochrome output |
+
+Aliases such as `dot`, `dotpsp`, `lcd` and `off` are accepted. The dot and
+LCD grid filters need the LCD to be upscaled to be visible: use `--scale 2`
+or more (3x is recommended for `dotpsp_color_mobile`), `--lcd-only`/`--lcd-fit`,
+or enlarge the emulator window. At 1x the LCD maps 1:1 and only colour
+correction applies. The 2x dot filters bias their sample phases so the dot
+grid remains visible instead of cancelling out on flat colours.
 
 ## Window and card dialogs
 

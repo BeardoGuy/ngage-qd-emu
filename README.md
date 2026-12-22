@@ -79,15 +79,17 @@ folder as `N-GAGE-QD-emu.exe` and run it to choose:
 - LCD-only (no bezel) or LCD-fit (stretched/letterboxed)
 - window scale (1x-4x)
 - debug window (opens a separate console window with the emulator log)
+- screen scaling filter: Nearest, Linear, Dot, Dot PSP Color, LCD grid or Grayscale
 - MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
 - writable folder card (`--mmc-writable`)
 
 Click **Launch N-GAGE-QD-emu** to start the existing emulator executable
 with those options. The launcher is a GUI-subsystem program, so it does not
 open a console of its own; the debug window option passes `--debug-window`
-to the emulator. The launcher remembers the last settings and, if no
-configuration exists, picks up `work/ngage-app` when that folder is next to
-the source tree.
+to the emulator. Selecting a scaling filter automatically raises a 1x scale
+to 2x so the dot/LCD pattern is visible. The launcher remembers the last
+settings and, if no configuration exists, picks up `work/ngage-app` when that
+folder is next to the source tree.
 
 ## Install firmware
 
@@ -118,6 +120,7 @@ N-GAGE-QD-emu run <folder-or-zip>       # memory card made from a folder or zip
 N-GAGE-QD-emu run <card.aaruf>          # AaruFormat memory card image
 N-GAGE-QD-emu run --lcd-only            # 176x208 LCD only, no bezel
 N-GAGE-QD-emu run --lcd-fit             # LCD only, stretched/letterboxed to fill
+N-GAGE-QD-emu run --lcd-only --scale 3 --filter dotpsp_color_mobile
 ```
 
 In a windowed run, `F9` ejects a present MMC card; when the slot is empty it
