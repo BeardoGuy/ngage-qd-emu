@@ -52,9 +52,18 @@ project includes no firmware or games.
 `launcher` is a separate small GUI front end that starts the emulator
 executable in the same folder. It provides checkboxes for fullscreen,
 LCD-only, LCD-fit, window scale, debug window, MMC mode (empty slot, folder,
-or AaruFormat image), Browse and Writable folder, plus **Launch
-N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and `Escape` quits.
-Settings are kept in `launcher.cfg` in the emulator's data directory.
+or AaruFormat image), Browse and Writable folder, an **Install ROM** panel,
+plus **Launch N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and
+`Escape` quits. Settings are kept in `launcher.cfg` in the emulator's data
+directory.
+
+The **Install ROM** panel shows **Installed** or **Not installed**. Use
+**Folder...** to pick the folder holding the two RH-29 service files, or
+**Files...** to select the two files together (the native file picker allows
+multiple selection). The launcher runs the existing
+`N-GAGE-QD-emu install` command and shows the result or error in the launcher
+header. If no firmware is installed, clicking **Launch N-GAGE-QD-emu** stops
+with the error "No ROM installed. Use Install ROM (Folder/Files) first."
 
 On Windows the launcher is a GUI-subsystem program, so it does not open a
 command shell window of its own. The **Debug window** option passes

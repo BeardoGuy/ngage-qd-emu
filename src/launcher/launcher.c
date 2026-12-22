@@ -15,7 +15,7 @@
 #include <string.h>
 
 #define WIN_W 540
-#define WIN_H 400
+#define WIN_H 460
 
 enum
 {
@@ -30,6 +30,8 @@ enum
     CTRL_CARD_AARUF,
     CTRL_CARD_BROWSE,
     CTRL_CARD_WRITABLE,
+    CTRL_ROM_FOLDER,
+    CTRL_ROM_FILES,
     CTRL_LAUNCH,
     CTRL_QUIT,
     CTRL_COUNT
@@ -56,14 +58,16 @@ typedef struct Launcher
     char base_dir[1024];
     char error[256];
     int hover;
+    int rom_installed;
 } Launcher;
 
-typedef struct CardDialog
+typedef struct PathDialog
 {
     SDL_AtomicInt done;
-    char *path;
+    char **paths;
+    int count;
     char error[256];
-} CardDialog;
+} PathDialog;
 
 typedef struct UiRect
 {
@@ -101,9 +105,35 @@ static int dir_exists(const char *path)
     return path && SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
 }
 
+/* Same rule as the emulator's load_installed_flash(): a full 24 MiB
+ * FLASH.BIN from the firmware installer, or a SYM.ROM dump when no
+ * (or no damaged) FLASH.BIN is present. */
+#define ROM_FLASH_SIZE (24u * 1024u * 1024u)
+static int firmware_installed(void)
+{
+    char *pref = SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29");
+    char path[1024];
+    SDL_PathInfo pi;
+    int ok = 0;
+    if (!pref) {
+        return 0;
+    }
+    SDL_snprintf(path, sizeof path, "%sFLASH.BIN", pref);
+    if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_FILE) {
+        ok = (pi.size == ROM_FLASH_SIZE);
+    } else {
+        SDL_snprintf(path, sizeof path, "%sSYM.ROM", pref);
+        if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_FILE) {
+            ok = 1;
+        }
+    }
+    SDL_free(pref);
+    return ok;
+}
+
 static void find_emulator(Launcher *l)
 {
-    char *base = (char *)SDL_GetBasePath();
+    const char *base = SDL_GetBasePath();
     const char *names[] = {
 #ifdef _WIN32
         "N-GAGE-QD-emu.exe",
@@ -122,7 +152,6 @@ static void find_emulator(Launcher *l)
         for (i = 0; i < SDL_arraysize(names); i++) {
             SDL_snprintf(l->emu_path, sizeof l->emu_path, "%s%s", base, names[i]);
             if (file_exists(l->emu_path)) {
-                SDL_free(base);
                 return;
             }
         }
@@ -131,17 +160,14 @@ static void find_emulator(Launcher *l)
     for (i = 0; i < SDL_arraysize(names); i++) {
         SDL_snprintf(l->emu_path, sizeof l->emu_path, "%s", names[i]);
         if (file_exists(l->emu_path)) {
-            SDL_free(base);
             return;
         }
         SDL_snprintf(l->emu_path, sizeof l->emu_path, "build/%s", names[i]);
         if (file_exists(l->emu_path)) {
-            SDL_free(base);
             return;
         }
     }
     l->emu_path[0] = 0;
-    SDL_free(base);
     set_error(l, "N-GAGE-QD-emu executable not found next to launcher", NULL, NULL);
 }
 
@@ -310,20 +336,66 @@ static void dark_native_dialog(int on)
 #endif
 }
 
-static void SDLCALL card_path_selected(void *userdata, const char *const *files, int filter)
+static void SDLCALL path_selected(void *userdata, const char *const *files, int filter)
 {
-    CardDialog *dialog = (CardDialog *)userdata;
+    PathDialog *dialog = (PathDialog *)userdata;
     (void)filter;
     if (!files) {
         const char *error = SDL_GetError();
         SDL_strlcpy(dialog->error, *error ? error : "the file dialog failed", sizeof dialog->error);
     } else if (files[0]) {
-        dialog->path = SDL_strdup(files[0]);
-        if (!dialog->path) {
+        int n = 0, i;
+        while (files[n]) {
+            n++;
+        }
+        dialog->paths = (char **)SDL_calloc((size_t)n, sizeof(char *));
+        if (!dialog->paths) {
             SDL_strlcpy(dialog->error, "out of memory", sizeof dialog->error);
+        } else {
+            for (i = 0; i < n; i++) {
+                dialog->paths[i] = SDL_strdup(files[i]);
+                if (!dialog->paths[i]) {
+                    SDL_strlcpy(dialog->error, "out of memory", sizeof dialog->error);
+                    break;
+                }
+                dialog->count++;
+            }
         }
     }
     SDL_SetAtomicInt(&dialog->done, 1);
+}
+
+static void free_path_dialog(PathDialog *dialog)
+{
+    int i;
+    for (i = 0; i < dialog->count; i++) {
+        SDL_free(dialog->paths[i]);
+    }
+    SDL_free(dialog->paths);
+    dialog->paths = NULL;
+    dialog->count = 0;
+}
+
+static void run_path_dialog(SDL_Window *win, int folder, int allow_many,
+                            const SDL_DialogFileFilter *filters, int nfilters,
+                            PathDialog *dialog, char *error, size_t errorlen)
+{
+    *dialog = (PathDialog){ 0 };
+    error[0] = 0;
+    dark_native_dialog(1);
+    if (folder) {
+        SDL_ShowOpenFolderDialog(path_selected, dialog, win, NULL, false);
+    } else {
+        SDL_ShowOpenFileDialog(path_selected, dialog, win, filters, nfilters, NULL, allow_many);
+    }
+    while (!SDL_GetAtomicInt(&dialog->done)) {
+        SDL_PumpEvents();
+        SDL_Delay(10);
+    }
+    dark_native_dialog(0);
+    if (dialog->error[0]) {
+        SDL_strlcpy(error, dialog->error, errorlen);
+    }
 }
 
 static char *choose_card_path(SDL_Window *win, int folder, char *error, size_t errorlen)
@@ -332,23 +404,17 @@ static char *choose_card_path(SDL_Window *win, int folder, char *error, size_t e
         { "AaruFormat image", "aaruf;aaru" },
         { "All files", "*" },
     };
-    CardDialog dialog = { 0 };
-    error[0] = 0;
-    dark_native_dialog(1);
-    if (folder) {
-        SDL_ShowOpenFolderDialog(card_path_selected, &dialog, win, NULL, false);
-    } else {
-        SDL_ShowOpenFileDialog(card_path_selected, &dialog, win, filters, 2, NULL, false);
+    PathDialog dialog;
+    char *result = NULL;
+    run_path_dialog(win, folder, 0, filters, 2, &dialog, error, errorlen);
+    if (dialog.count > 0) {
+        result = SDL_strdup(dialog.paths[0]);
+        if (!result) {
+            SDL_strlcpy(error, "out of memory", errorlen);
+        }
     }
-    while (!SDL_GetAtomicInt(&dialog.done)) {
-        SDL_PumpEvents();
-        SDL_Delay(10);
-    }
-    dark_native_dialog(0);
-    if (dialog.error[0]) {
-        SDL_strlcpy(error, dialog.error, errorlen);
-    }
-    return dialog.path;
+    free_path_dialog(&dialog);
+    return result;
 }
 
 static void draw_text(SDL_Renderer *ren, float x, float y, int scale, const char *text)
@@ -399,8 +465,10 @@ static int build_layout(UiRect *rects)
     ADD_RECT(CTRL_CARD_AARUF, 276, 242, 228, 24);
     ADD_RECT(CTRL_CARD_BROWSE, 394, 272, 118, 24);
     ADD_RECT(CTRL_CARD_WRITABLE, 20, 300, 390, 22);
-    ADD_RECT(CTRL_LAUNCH, 12, 342, 392, 40);
-    ADD_RECT(CTRL_QUIT, 414, 342, 114, 40);
+    ADD_RECT(CTRL_ROM_FOLDER, 192, 366, 172, 28);
+    ADD_RECT(CTRL_ROM_FILES, 372, 366, 156, 28);
+    ADD_RECT(CTRL_LAUNCH, 12, 408, 392, 40);
+    ADD_RECT(CTRL_QUIT, 414, 408, 114, 40);
 #undef ADD_RECT
     return n;
 }
@@ -443,6 +511,9 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
     if (l->error[0]) {
         SDL_SetRenderDrawColor(ren, 248, 113, 113, 255);
         SDL_strlcpy(subtitle, l->error, sizeof subtitle);
+        if (strlen(subtitle) > 61) {
+            memcpy(subtitle + 58, "...", 4);
+        }
     } else {
         SDL_SetRenderDrawColor(ren, 148, 163, 184, 255);
         SDL_strlcpy(subtitle, "Nokia N-Gage QD (RH-29) emulator launcher", sizeof subtitle);
@@ -539,26 +610,151 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
                            l->card_mode == CARD_FOLDER ? 213 : 130, l->card_mode == CARD_FOLDER ? 225 : 145, 255);
     draw_text(ren, 42, 305, 1, "Writable folder card (--mmc-writable)");
 
+    /* ROM firmware panel */
+    fill_rect(ren, 10, 340, 520, 60, 70, 79, 94);
+    fill_rect(ren, 11, 341, 518, 58, 30, 33, 40);
+    fill_rect(ren, 11, 341, 518, 22, 38, 43, 52);
+    fill_rect(ren, 11, 362, 518, 1, 59, 130, 246);
+    SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
+    draw_text(ren, 24, 346, 2, "Install ROM");
+    if (l->rom_installed) {
+        SDL_SetRenderDrawColor(ren, 134, 239, 172, 255);
+        draw_text(ren, 24, 376, 1, "Installed");
+    } else {
+        SDL_SetRenderDrawColor(ren, 248, 113, 113, 255);
+        draw_text(ren, 24, 376, 1, "Not installed");
+    }
+    fill_rect(ren, 192, 366, 172, 28, hover == CTRL_ROM_FOLDER ? 37 : 45,
+              hover == CTRL_ROM_FOLDER ? 99 : 50, hover == CTRL_ROM_FOLDER ? 235 : 60);
+    frame_rect(ren, 192, 366, 172, 28, hover == CTRL_ROM_FOLDER ? 147 : 86,
+               hover == CTRL_ROM_FOLDER ? 197 : 96, hover == CTRL_ROM_FOLDER ? 253 : 112);
+    SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
+    draw_text(ren, 206, 372, 2, "Folder...");
+    fill_rect(ren, 372, 366, 156, 28, hover == CTRL_ROM_FILES ? 37 : 45,
+              hover == CTRL_ROM_FILES ? 99 : 50, hover == CTRL_ROM_FILES ? 235 : 60);
+    frame_rect(ren, 372, 366, 156, 28, hover == CTRL_ROM_FILES ? 147 : 86,
+               hover == CTRL_ROM_FILES ? 197 : 96, hover == CTRL_ROM_FILES ? 253 : 112);
+    SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
+    draw_text(ren, 386, 372, 2, "Files...");
+
     /* Bottom buttons */
-    fill_rect(ren, 12, 342, 392, 40, hover == CTRL_LAUNCH ? 37 : 30,
+    fill_rect(ren, 12, 408, 392, 40, hover == CTRL_LAUNCH ? 37 : 30,
               hover == CTRL_LAUNCH ? 99 : 64, hover == CTRL_LAUNCH ? 235 : 175);
-    frame_rect(ren, 12, 342, 392, 40, hover == CTRL_LAUNCH ? 147 : 86,
+    frame_rect(ren, 12, 408, 392, 40, hover == CTRL_LAUNCH ? 147 : 86,
                hover == CTRL_LAUNCH ? 197 : 96, hover == CTRL_LAUNCH ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
     {
         int tw = (int)strlen(k_button_launch) * 16;
-        draw_text(ren, 12 + (392 - tw) / 2, 354, 2, k_button_launch);
+        draw_text(ren, 12 + (392 - tw) / 2, 420, 2, k_button_launch);
     }
-    fill_rect(ren, 414, 342, 114, 40, hover == CTRL_QUIT ? 37 : 45,
+    fill_rect(ren, 414, 408, 114, 40, hover == CTRL_QUIT ? 37 : 45,
               hover == CTRL_QUIT ? 99 : 50, hover == CTRL_QUIT ? 235 : 60);
-    frame_rect(ren, 414, 342, 114, 40, hover == CTRL_QUIT ? 147 : 86,
+    frame_rect(ren, 414, 408, 114, 40, hover == CTRL_QUIT ? 147 : 86,
                hover == CTRL_QUIT ? 197 : 96, hover == CTRL_QUIT ? 253 : 112);
     SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
-    draw_text(ren, 439, 354, 2, "Quit");
+    draw_text(ren, 439, 420, 2, "Quit");
 
     (void)rects;
     (void)nrects;
     (void)i;
+}
+
+static void set_install_error(Launcher *l, const void *output, size_t outsize, int exitcode)
+{
+    char line[200];
+    size_t end = outsize, begin, len;
+    const char *data = (const char *)output;
+
+    line[0] = 0;
+    if (data && outsize > 0) {
+        while (end > 0 && (data[end - 1] == '\n' || data[end - 1] == '\r' || data[end - 1] == ' ')) {
+            end--;
+        }
+        begin = end;
+        while (begin > 0 && data[begin - 1] != '\n' && data[begin - 1] != '\r') {
+            begin--;
+        }
+        len = end - begin;
+        while (len > 0 && (data[begin] == ' ' || data[begin] == '\t')) {
+            begin++;
+            len--;
+        }
+        if (len > sizeof line - 1) {
+            len = sizeof line - 1;
+        }
+        if (len > 0) {
+            memcpy(line, data + begin, len);
+            line[len] = 0;
+        }
+    }
+    if (line[0]) {
+        SDL_snprintf(l->error, sizeof l->error, "Install failed: %s", line);
+    } else if (exitcode != 0) {
+        SDL_snprintf(l->error, sizeof l->error, "Install failed (exit code %d).", exitcode);
+    } else {
+        SDL_strlcpy(l->error, "Install finished, but no ROM is installed.", sizeof l->error);
+    }
+}
+
+static int install_rom(Launcher *l, char **paths, int count)
+{
+    const char *args[12];
+    int n = 0, i, exitcode = -1;
+    size_t outsize = 0;
+    char *output;
+    SDL_PropertiesID props;
+    SDL_Process *proc;
+
+    clear_error(l);
+    if (!l->emu_path[0]) {
+        find_emulator(l);
+    }
+    if (!l->emu_path[0]) {
+        return 0;
+    }
+    if (count < 1) {
+        return 0;
+    }
+    if (count > 8) {
+        set_error(l, "Too many firmware files selected (max 8).", NULL, NULL);
+        return 0;
+    }
+    args[n++] = l->emu_path;
+    args[n++] = "install";
+    for (i = 0; i < count; i++) {
+        args[n++] = paths[i];
+    }
+    args[n] = NULL;
+
+    props = SDL_CreateProperties();
+    if (!props) {
+        set_error(l, "Could not create install properties: %s", SDL_GetError(), NULL);
+        return 0;
+    }
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    if (l->base_dir[0]) {
+        SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, l->base_dir);
+    }
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    proc = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (!proc) {
+        set_error(l, "Could not run N-GAGE-QD-emu install: %s", SDL_GetError(), NULL);
+        return 0;
+    }
+    output = (char *)SDL_ReadProcess(proc, &outsize, &exitcode);
+    SDL_DestroyProcess(proc);
+    l->rom_installed = firmware_installed();
+    if (exitcode == 0 && l->rom_installed) {
+        SDL_free(output);
+        return 1;
+    }
+    set_install_error(l, output, outsize, exitcode);
+    SDL_free(output);
+    return 0;
 }
 
 static int launch_emulator(Launcher *l)
@@ -574,6 +770,11 @@ static int launch_emulator(Launcher *l)
         find_emulator(l);
     }
     if (!l->emu_path[0]) {
+        return 0;
+    }
+    l->rom_installed = firmware_installed();
+    if (!l->rom_installed) {
+        set_error(l, "No ROM installed. Use Install ROM (Folder/Files) first.", NULL, NULL);
         return 0;
     }
     if (l->card_mode == CARD_FOLDER) {
@@ -658,6 +859,7 @@ int main(int argc, char **argv)
     find_emulator(&l);
     load_config(&l);
     guess_default_card(&l);
+    l.rom_installed = firmware_installed();
     nrects = build_layout(rects);
 
     if (!SDL_CreateWindowAndRenderer("N-GAGE-QD-emu Launcher", WIN_W, WIN_H,
@@ -756,6 +958,34 @@ int main(int argc, char **argv)
                                 clear_error(&l);
                             }
                             break;
+                        case CTRL_ROM_FOLDER: {
+                            char err[256];
+                            PathDialog dialog;
+                            run_path_dialog(win, 1, 0, NULL, 0, &dialog, err, sizeof err);
+                            if (dialog.count > 0) {
+                                install_rom(&l, dialog.paths, 1);
+                            } else if (err[0]) {
+                                set_error(&l, "%s", err, NULL);
+                            }
+                            free_path_dialog(&dialog);
+                            break;
+                        }
+                        case CTRL_ROM_FILES: {
+                            static const SDL_DialogFileFilter rom_filters[] = {
+                                { "Nokia firmware files", "0C1;0c1;026;0S5;0s5;3c1;326;rom;ROM;USB;usb" },
+                                { "All files", "*" },
+                            };
+                            char err[256];
+                            PathDialog dialog;
+                            run_path_dialog(win, 0, 1, rom_filters, 2, &dialog, err, sizeof err);
+                            if (dialog.count > 0) {
+                                install_rom(&l, dialog.paths, dialog.count);
+                            } else if (err[0]) {
+                                set_error(&l, "%s", err, NULL);
+                            }
+                            free_path_dialog(&dialog);
+                            break;
+                        }
                         case CTRL_LAUNCH:
                             if (launch_emulator(&l)) {
                                 launch_now = 1;
