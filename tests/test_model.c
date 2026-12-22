@@ -19,9 +19,9 @@ static void setup(NgAsic *a, NgBus *bus, ArmCpu *cpu, int is_rh29)
 
 void test_model(void)
 {
-    NgAsic a;
-    NgBus bus;
-    ArmCpu cpu;
+    static NgAsic a;
+    static NgBus bus;
+    static ArmCpu cpu;
     u32 v;
 
     /* Slot power follows GENIO 12 on RH-29 (LP3921 EN1), and is not gated
