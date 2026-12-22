@@ -45,6 +45,8 @@ def main():
 
         with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.write(build / "N-GAGE-QD-emu.exe", "N-GAGE-QD-emu.exe")
+            if (build / "launcher.exe").is_file():
+                archive.write(build / "launcher.exe", "launcher.exe")
             for name in ("README.md", "LICENSE.md"):
                 archive.write(root / name, name)
             for name, rel in notices.items():

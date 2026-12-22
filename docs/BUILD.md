@@ -21,7 +21,8 @@ ctest --test-dir build
 ```
 
 The executable is `build/N-GAGE-QD-emu.exe` on Windows and
-`build/N-GAGE-QD-emu` on other platforms.
+`build/N-GAGE-QD-emu` on other platforms. The optional small GUI front end
+is built as `build/launcher.exe` / `build/launcher`.
 
 A Visual Studio generator build should use a Release configuration:
 

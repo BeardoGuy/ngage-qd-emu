@@ -113,6 +113,11 @@ else()
 endif()
 target_compile_options(N-GAGE-QD-emu PRIVATE ${NGEMU_WARN})
 
+# Small GUI launcher for the emulator (separate from the existing exe).
+add_executable(launcher src/launcher/launcher.c)
+target_link_libraries(launcher PRIVATE SDL3::SDL3-static)
+target_compile_options(launcher PRIVATE ${NGEMU_WARN})
+
 # CPU and MMU conformance tests (no SDL).
 enable_testing()
 add_executable(ngcore-tests tests/test_main.c tests/test_cpu.c tests/test_mmu.c tests/test_imei.c tests/test_mmccid.c tests/test_mmc.c tests/test_nokiafw.c tests/test_flash.c tests/test_simcard.c tests/test_c55x.c tests/test_c5509.c tests/test_tone.c tests/test_cell.c tests/test_model.c)

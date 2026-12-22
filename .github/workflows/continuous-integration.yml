@@ -54,7 +54,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: N-GAGE-QD-emu-windows-x64
-          path: build/N-GAGE-QD-emu.exe
+          path: |
+            build/N-GAGE-QD-emu.exe
+            build/launcher.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -89,7 +91,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: N-GAGE-QD-emu-linux-x64
-          path: build/N-GAGE-QD-emu
+          path: |
+            build/N-GAGE-QD-emu
+            build/launcher
           if-no-files-found: error
 
   release:
@@ -136,6 +140,7 @@ jobs:
           test -s dist/N-GAGE-QD-emu-windows-x64.zip
           test -s dist/N-GAGE-QD-emu-windows-x64-source.zip
           test -s dist/linux/N-GAGE-QD-emu
+          test -s dist/linux/launcher
           api_status() {
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
@@ -157,7 +162,7 @@ jobs:
             '**Continuous Integration (CI) pre-release** - the latest successful build from `main`; not an official release.' \
             '' "Commit: $GITHUB_SHA" \
             "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '' 'Download `N-GAGE-QD-emu-windows-x64.zip` for Windows x64 or `N-GAGE-QD-emu-linux-x64` for Linux x64.' \
+            '' 'Download `N-GAGE-QD-emu-windows-x64.zip` for Windows x64 or `N-GAGE-QD-emu` + `launcher` for Linux x64.' \
             'The Windows source archive includes the corresponding patched AaruFormat source.' \
             '' 'None of the archives contains firmware or games.' \
             > release-notes.md
@@ -165,5 +170,6 @@ jobs:
             dist/N-GAGE-QD-emu-windows-x64.zip \
             dist/N-GAGE-QD-emu-windows-x64-source.zip \
             dist/linux/N-GAGE-QD-emu \
+            dist/linux/launcher \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title 'Continuous Integration' --notes-file release-notes.md --prerelease

@@ -47,6 +47,18 @@ by the installer. A `SYM.ROM` dump is accepted as a diagnostic fallback,
 but it fills only the first flash chip and boot may stop early. This
 project includes no firmware or games.
 
+## GUI launcher
+
+`launcher` is a separate small GUI front end that starts the emulator
+executable in the same folder. It provides checkboxes for fullscreen,
+LCD-only, LCD-fit, window scale, MMC mode (empty slot, folder, or AaruFormat
+image), Browse and Writable folder, plus **Launch N-GAGE-QD-emu** and
+**Quit** buttons. `Enter` launches and `Escape` quits. Settings are kept in
+`launcher.cfg` in the emulator's data directory.
+
+The existing command-line executable is unchanged; the launcher simply runs
+`N-GAGE-QD-emu.exe run` with the selected options and card path.
+
 ## Commands
 
 ```text

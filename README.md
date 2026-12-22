@@ -66,6 +66,23 @@ ctest --test-dir build -C Release
 See [Building the project](docs/BUILD.md) for Windows clang-cl/MinGW notes,
 libaaruformat options and profile-guided builds.
 
+## Launcher
+
+A small dark-themed GUI launcher is built alongside the emulator as
+`launcher.exe` (or `launcher` on other platforms). Put it in the same
+folder as `N-GAGE-QD-emu.exe` and run it to choose:
+
+- fullscreen
+- LCD-only (no bezel) or LCD-fit (stretched/letterboxed)
+- window scale (1x-4x)
+- MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
+- writable folder card (`--mmc-writable`)
+
+Click **Launch N-GAGE-QD-emu** to start the existing emulator executable
+with those options. The launcher remembers the last settings and, if no
+configuration exists, picks up `work/ngage-app` when that folder is next to
+the source tree.
+
 ## Install firmware
 
 Obtain the official firmware service package for the Nokia N-Gage QD
