@@ -7,7 +7,10 @@ running Symbian OS 6.1 / Series 60 v1. It boots the genuine RH-29 v4.10 or
 v4.60 system ROM on an emulated ARM920T (TI ARM915T) and emulates the N-Gage
 QD hardware underneath.
 
-![Screenshot: Asphalt Urban GT](media/screenshot-asphalt.png)
+<p align="center">
+  <img src="media/screenshot-asphalt.png" width="400" alt="Asphalt Urban GT running in N-GAGE-QD-emu">
+  <img src="media/screenshot-menu.png" width="400" alt="N-Gage QD menu in N-GAGE-QD-emu">
+</p>
 
 ## Status
 
