@@ -97,6 +97,8 @@ with a message saying the build cannot read them.
   watchdog, power-key latch, LCD panel status, Zocus ID). No SDL or
   firmware files are needed.
 - `ngfront-tests` (29 checks): keyboard and gamepad mapping.
+- `ngcli-smoke-tests` (5 checks): CLI usage, keys, IMEI and CID validation
+  (no firmware or window required).
 
 ## Profile-guided builds
 
