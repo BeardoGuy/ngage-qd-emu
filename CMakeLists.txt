@@ -153,3 +153,8 @@ target_include_directories(ngfront-tests PRIVATE src/frontend)
 target_link_libraries(ngfront-tests PRIVATE ngcore SDL3::SDL3-static)
 target_compile_options(ngfront-tests PRIVATE ${NGEMU_WARN})
 add_test(NAME ngfront-tests COMMAND ngfront-tests)
+
+# CLI smoke tests (no firmware or window required).
+add_test(NAME ngcli-smoke-tests
+  COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_smoke.py
+          --exe $<TARGET_FILE:N-GAGE-QD-emu>)
