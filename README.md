@@ -112,6 +112,12 @@ RH-29 has no separate audio DSP, so no `ADSP.USB` image is needed; the
 installer ignores and removes a stale one. This project does not include
 firmware or games.
 
+By default the emulator keeps its data (`FLASH.BIN`, flash changes, IMEI/CID
+and the launcher config) in `data/` next to the executable, for example
+`build/data/`. Use `--data-dir DIR` or the `NGAGE_DATA_DIR` environment
+variable to select another directory, so multiple development instances can
+run side by side with independent flash images and state.
+
 ## Run
 
 ```sh
@@ -121,6 +127,7 @@ N-GAGE-QD-emu run <card.aaruf>          # AaruFormat memory card image
 N-GAGE-QD-emu run --lcd-only            # 176x208 LCD only, no bezel
 N-GAGE-QD-emu run --lcd-fit             # LCD only, stretched/letterboxed to fill
 N-GAGE-QD-emu run --lcd-only --scale 3 --filter dotpsp_color_mobile
+N-GAGE-QD-emu run --no-sim               # boot with an empty SIM holder
 ```
 
 In a windowed run, `F9` ejects a present MMC card; when the slot is empty it

@@ -181,6 +181,7 @@ typedef struct NgAsic
     NgMmc mmc;        /* MMC host controller 0x120600, see mmc.h */
     /* SIM interface and card, see asic.c */
     NgSimCard sim;
+    int sim_absent; /* --no-sim test option: no card in the holder */
     int sim_on; /* card powered and out of reset */
     u16 sim_reg[NG_SIM_REGS];
     u16 sim_status;
@@ -199,6 +200,8 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu);
 void ng_asic_reset(NgAsic *a);
 /* Selects model-specific wiring (set before ng_machine_reset / run). */
 void ng_asic_set_model(NgAsic *a, int is_rh29);
+/* Test option: leave the SIM holder empty (the card never answers). */
+void ng_asic_set_sim_absent(NgAsic *a, int absent);
 /* The keys held (NG_KEY_BIT mask), as the host reports them. */
 void ng_asic_set_keys(NgAsic *a, u32 keys);
 

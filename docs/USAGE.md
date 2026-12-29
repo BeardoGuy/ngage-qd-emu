@@ -121,6 +121,7 @@ an empty MMC slot.
 --debug-window     open a separate console window for the emulator log (Windows)
 --wav FILE         record phone sound (16-bit mono 48 kHz) to FILE
 --card-toggle N    eject/insert the MMC card at CPU cycle N (repeatable, up to 16)
+--no-sim           leave the SIM holder empty (test no-SIM behaviour)
 --press C KEY      headless: hold KEY from CPU cycle C for 100 ms (repeatable, up to 32)
 --fresh            ignore kept C: drive and settings; keep nothing from the run
 --screenshot F     save the LCD framebuffer to BMP file F at the end
@@ -161,6 +162,14 @@ or more (3x is recommended for `dotpsp_color_mobile`), `--lcd-only`/`--lcd-fit`,
 or enlarge the emulator window. At 1x the LCD maps 1:1 and only colour
 correction applies. The 2x dot filters bias their sample phases so the dot
 grid remains visible instead of cancelling out on flat colours.
+
+### No-SIM mode
+
+`--no-sim` leaves the SIM holder empty: the phone still powers the SIM
+interface, but nothing answers its reset or byte transfers, letting you test
+the handset's no-SIM / "Insert SIM card" behaviour. The setting is preserved
+across a guest software reset. It is a command-line test option and is not
+exposed in the launcher.
 
 ## Window and card dialogs
 

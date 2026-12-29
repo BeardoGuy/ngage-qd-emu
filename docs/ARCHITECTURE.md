@@ -27,7 +27,7 @@ What has to be emulated is the hardware the ROM talks to:
 | MMC controller/card, ECP tokens, hot swap | Done |
 | Audio (UPP_WD2 MDI to UEM DAC, stand-in tones/PCM/cell) | Done; no separate ADSP on RH-29 |
 | UEM watchdog, power key, Zocus/battery fixed values | Done/stand-ins |
-| SIM card and simulated GSM cell | Test card + simulated cell |
+| SIM card and simulated GSM cell | Test card (or empty holder with `--no-sim`) + simulated cell |
 | Bluetooth LRB-4/MBT8016 | Stand-in only |
 | FM, USB, infrared | Absent on RH-29; no devices instantiated |
 

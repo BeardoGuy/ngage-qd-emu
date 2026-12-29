@@ -2151,6 +2151,11 @@ static void sim_uem(NgAsic *a, u32 v)
     if (!on) {
         return;
     }
+    if (a->sim_absent) {
+        /* --no-sim: the holder is empty, so nothing answers the reset. */
+        ng_log(NG_LOG_INFO, "sim: card powered, but no card is inserted");
+        return;
+    }
     a->sim_out_n = ng_simcard_reset(&a->sim, a->sim_out);
     ng_log(NG_LOG_INFO, "sim: card powered, sends its ATR");
     sim_schedule(a, a->cpu->cycles);
@@ -2168,7 +2173,7 @@ static void sim_advance(NgAsic *a, u64 now)
             if (a->sim_out_pos == a->sim_out_n) {
                 a->sim_out_n = a->sim_out_pos = 0;
             }
-            n = ng_simcard_byte(&a->sim, b, a->sim_out + a->sim_out_n);
+            n = a->sim_absent ? 0 : ng_simcard_byte(&a->sim, b, a->sim_out + a->sim_out_n);
             a->sim_out_n += n;
             if (a->sim_tx_n == 1) {
                 /* The last byte written starts out on the line: the FIFO
@@ -3579,6 +3584,7 @@ void ng_asic_reset(NgAsic *a)
     u32 battery[3], keys = a->keys; /* the keys stay held */
     static u8 sram[NG_SRAM_SIZE];   /* the on-chip RAM keeps its contents */
     int is_rh29 = a->is_rh29;
+    int sim_absent = a->sim_absent; /* the host's empty-holder option */
     /* [HYP] Everything reads as zero after reset until measured. */
     memcpy(battery, &a->sbus_regs[UEM_REG(2)], sizeof battery);
     memcpy(sram, a->sram, NG_SRAM_SIZE);
@@ -3588,6 +3594,7 @@ void ng_asic_reset(NgAsic *a)
     a->uem_wd_end = (u64)UEM_WATCHDOG_RESET_S * UEM_WATCHDOG_HZ;
     a->keys = keys;
     a->is_rh29 = is_rh29;
+    a->sim_absent = sim_absent;
     memcpy(&a->sbus_regs[UEM_REG(2)], battery, sizeof battery);
     a->bus = bus;
     a->cpu = cpu;
@@ -3618,6 +3625,11 @@ void ng_asic_reset(NgAsic *a)
 void ng_asic_set_model(NgAsic *a, int is_rh29)
 {
     a->is_rh29 = is_rh29 != 0;
+}
+
+void ng_asic_set_sim_absent(NgAsic *a, int absent)
+{
+    a->sim_absent = absent != 0;
 }
 
 /* NgIoTicks for the register part of the window. */

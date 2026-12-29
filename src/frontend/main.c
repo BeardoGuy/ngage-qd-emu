@@ -81,6 +81,7 @@ static void usage(void)
             "  --wav FILE       record the phone's sound (16-bit mono 48 kHz) to FILE\n"
             "  --card-toggle N  eject/insert the MMC card at CPU cycle N (repeatable,\n"
             "                   up to 16; for scripted RH-29 hot-swap tests)\n"
+            "  --no-sim         leave the SIM holder empty (test no-SIM behaviour)\n"
             "  --press C KEY    headless: hold key KEY from CPU cycle C for 100 ms\n"
             "                   (repeatable, up to 32; names from \"N-GAGE-QD-emu keys\")\n"
             "  --fresh          start from the installed firmware: ignore the kept\n"
@@ -962,6 +963,7 @@ static int cmd_run(int argc, char **argv)
     char imei[NG_IMEI_DIGITS + 1], err[160], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
     u8 base_cid[NG_CID_BYTES];
     int i, trace = 0, lenient = 0, code, from_rom, fresh = 0, writable = 0, verbose = 0, cid_fixed = 0;
+    int no_sim = 0;
     u64 trace_from = 0;
     u8 *flash, *image;
     NgMachine *m;
@@ -992,6 +994,8 @@ static int cmd_run(int argc, char **argv)
             fresh = 1;
         } else if (!strcmp(argv[i], "--mmc-writable")) {
             writable = 1;
+        } else if (!strcmp(argv[i], "--no-sim")) {
+            no_sim = 1;
         } else if (!strcmp(argv[i], "--debug-window")) {
             /* The console was opened before option parsing. */
         } else if (!strcmp(argv[i], "--fullscreen")) {
@@ -1116,6 +1120,7 @@ static int cmd_run(int argc, char **argv)
                             "install the firmware files for a complete phone");
     }
     load_installed_adsp(m);
+    ng_asic_set_sim_absent(&m->asic, no_sim);
     memcpy(m->imei, imei, sizeof m->imei);
     m->asic.rtc_start = host_local_seconds();
     m->card_inserted = 0;

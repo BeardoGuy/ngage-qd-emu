@@ -118,6 +118,11 @@ the card again (three `sim: card powered` starts at boot instead of one), and
 opening an app never drew its UI. A scripted-key probe still showed a blank
 body 3 seconds after pressing Menu with the old behaviour.
 
+The core also has a `--no-sim` test option (`ng_asic_set_sim_absent()` in
+`asic.c`): the SIM holder is left empty, the interface powers up but the
+card never answers reset or byte transfers, and the flag survives a guest
+software reset.
+
 The core now ports the upstream NEM-4 SIM interface fixes:
 
 * status `0x04` (transmit FIFO wants more) is raised when the last byte
