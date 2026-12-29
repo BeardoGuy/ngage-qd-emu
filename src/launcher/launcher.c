@@ -3,6 +3,8 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include "datadir.h"
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -128,23 +130,22 @@ static int dir_exists(const char *path)
 #define ROM_FLASH_SIZE (24u * 1024u * 1024u)
 static int firmware_installed(void)
 {
-    char *pref = SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29");
+    const char *dir = ng_data_dir();
     char path[1024];
     SDL_PathInfo pi;
     int ok = 0;
-    if (!pref) {
+    if (!dir) {
         return 0;
     }
-    SDL_snprintf(path, sizeof path, "%sFLASH.BIN", pref);
+    SDL_snprintf(path, sizeof path, "%sFLASH.BIN", dir);
     if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_FILE) {
         ok = (pi.size == ROM_FLASH_SIZE);
     } else {
-        SDL_snprintf(path, sizeof path, "%sSYM.ROM", pref);
+        SDL_snprintf(path, sizeof path, "%sSYM.ROM", dir);
         if (SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_FILE) {
             ok = 1;
         }
     }
-    SDL_free(pref);
     return ok;
 }
 
@@ -190,11 +191,10 @@ static void find_emulator(Launcher *l)
 
 static void config_file_path(char *out, size_t cap)
 {
-    char *pref = SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29");
+    const char *dir = ng_data_dir();
     out[0] = 0;
-    if (pref) {
-        SDL_snprintf(out, cap, "%slauncher.cfg", pref);
-        SDL_free(pref);
+    if (dir) {
+        SDL_snprintf(out, cap, "%slauncher.cfg", dir);
     }
 }
 
@@ -754,7 +754,8 @@ static void set_install_error(Launcher *l, const void *output, size_t outsize, i
 
 static int install_rom(Launcher *l, char **paths, int count)
 {
-    const char *args[12];
+    const char *args[16];
+    const char *dir = ng_data_dir();
     int n = 0, i, exitcode = -1;
     size_t outsize = 0;
     char *output;
@@ -775,8 +776,14 @@ static int install_rom(Launcher *l, char **paths, int count)
         set_error(l, "Too many firmware files selected (max 8).", NULL, NULL);
         return 0;
     }
+    if (!dir) {
+        set_error(l, "Could not determine the emulator data directory.", NULL, NULL);
+        return 0;
+    }
     args[n++] = l->emu_path;
     args[n++] = "install";
+    args[n++] = "--data-dir";
+    args[n++] = dir;
     for (i = 0; i < count; i++) {
         args[n++] = paths[i];
     }
@@ -816,6 +823,7 @@ static int install_rom(Launcher *l, char **paths, int count)
 static int launch_emulator(Launcher *l)
 {
     const char *args[16];
+    const char *dir = ng_data_dir();
     char scale_buf[8];
     int n = 0, result = 0;
     SDL_PropertiesID props;
@@ -844,8 +852,14 @@ static int launch_emulator(Launcher *l)
             return 0;
         }
     }
+    if (!dir) {
+        set_error(l, "Could not determine the emulator data directory.", NULL, NULL);
+        return 0;
+    }
     args[n++] = l->emu_path;
     args[n++] = "run";
+    args[n++] = "--data-dir";
+    args[n++] = dir;
     if (l->fullscreen) {
         args[n++] = "--fullscreen";
     }
@@ -905,8 +919,6 @@ int main(int argc, char **argv)
     int nrects, running = 1;
     int launch_now = 0;
 
-    (void)argc;
-    (void)argv;
     memset(&l, 0, sizeof l);
     l.scale = 1;
     l.card_mode = CARD_NONE;
@@ -914,6 +926,10 @@ int main(int argc, char **argv)
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (!ng_data_dir_parse_args(&argc, argv) || !ng_data_dir()) {
+        SDL_Quit();
         return 1;
     }
     find_emulator(&l);

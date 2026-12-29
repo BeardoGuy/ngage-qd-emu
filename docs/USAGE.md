@@ -28,12 +28,19 @@ Get-FileHash .\RH2941.026 -Algorithm MD5
 
 The installer verifies the block structure and builds the 24 MiB RH-29
 flash image (16 MiB chip at PA `0x00000000` plus 8 MiB chip at PA
-`0x02000000`). It writes the installed files to:
+`0x02000000`). By default the emulator keeps its data in `data/` next to the
+executable (for a build tree, `build/data/`). Use the global option
+`--data-dir DIR` or the `NGAGE_DATA_DIR` environment variable to choose
+another directory, for example one per development copy so several
+instances can run side by side:
 
-- Windows: `%APPDATA%\N-GAGE-QD-emu-rh29\`
-- Other platforms: the SDL application data directory
+```sh
+N-GAGE-QD-emu --data-dir D:\ngage-data info
+N-GAGE-QD-emu --data-dir D:\ngage-data install RH29\v4.10
+N-GAGE-QD-emu --data-dir D:\ngage-data run work\ngage-app
+```
 
-Files kept there:
+Files kept in the data directory:
 
 | File | Meaning |
 |---|---|
@@ -76,7 +83,10 @@ command shell window of its own. The **Debug window** option passes
 `--debug-window` to the emulator, which opens a separate console window for
 the emulator log even when launched without a console. The emulator's CLI
 and normal behavior are unchanged; the launcher simply runs
-`N-GAGE-QD-emu.exe run` with the selected options and card path.
+`N-GAGE-QD-emu.exe run --data-dir <its data directory>` with the selected
+options and card path, so its firmware status and `launcher.cfg` match the
+emulator. By default both use `data/` next to the executable;
+`NGAGE_DATA_DIR` or launcher `--data-dir DIR` selects another directory.
 
 ## Commands
 

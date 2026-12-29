@@ -1,9 +1,10 @@
 # RH-29 port and technical notes
 
 Technical notes from porting the N-Gage emulator core to the Nokia N-Gage QD
-RH-29 (`WD2`). The RH-29 frontend keeps its own state directory
-(`%APPDATA%\N-GAGE-QD-emu-rh29`) so it never shares installed flash, C: drive
-or settings with NEM-4 (`%APPDATA%\ngage-emu`).
+RH-29 (`WD2`). The RH-29 frontend keeps its state in `data/` next to the
+executable by default (or `--data-dir DIR` / `NGAGE_DATA_DIR`), so separate
+development copies can run side by side with independent flash images, C:
+drives and settings.
 
 ## Key findings and fixes
 
@@ -264,9 +265,10 @@ reaches its menu and an active race normally.
 
 ## Frontend data directory and kept flash changes
 
-* `src/frontend/main.c` uses `SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29")`.
-  The RH-29 directory holds its own installed `FLASH.BIN`,
-  `FLASH-CHANGES.BIN` and optional `IMEI.txt`/`CID.txt`.
+* `src/frontend/datadir.c` defaults to `data/` next to the executable and
+  supports `--data-dir DIR` or `NGAGE_DATA_DIR` for separate development
+  instances. The data directory holds `FLASH.BIN`, `FLASH-CHANGES.BIN` and
+  optional `IMEI.txt`/`CID.txt` (plus the launcher's `launcher.cfg`).
 * `save_flash_changes()` originally used NEM-4's three-8-MiB-chip offset
   formula. On RH-29 that mapped image offsets `0x1000000..` (the second
   bank, where the C: format lives) to a nonexistent chip index or to the
@@ -333,7 +335,7 @@ The CMake project builds the shared `ngcore` static library, the
 fetched by CMake; see `docs/BUILD.md`.
 
 `N-GAGE-QD-emu install <firmware-folder>` installs the two-bank RH-29 flash
-into `%APPDATA%\N-GAGE-QD-emu-rh29`; `N-GAGE-QD-emu run <card>` launches the
+into the data directory (`data/` next to the executable by default); `N-GAGE-QD-emu run <card>` launches the
 window.
 
 `--lcd-only` shows only the phone's 176x208 LCD (no bezel, integer-scaled;

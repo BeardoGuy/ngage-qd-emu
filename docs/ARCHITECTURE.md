@@ -145,10 +145,13 @@ preserve results, data and cycles:
 
 ## Data directory and state
 
-The frontend uses `SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29")`, keeping its
-own `FLASH.BIN`, `FLASH-CHANGES.BIN`, `IMEI.txt` and `CID.txt` separate from
-any NEM-4 emulator data. Flash changes are saved as changed 64 KiB blocks
-mapped correctly onto the two RH-29 flash banks.
+The frontend keeps its data in `data/` next to the executable by default
+(`src/frontend/datadir.c`), with `FLASH.BIN`, `FLASH-CHANGES.BIN`,
+`IMEI.txt`, `CID.txt` and `launcher.cfg` in that directory. The global
+`--data-dir DIR` option or `NGAGE_DATA_DIR` environment variable selects a
+different directory, so multiple development instances can run at the same
+time with separate flash images and state. Flash changes are saved as
+changed 64 KiB blocks mapped correctly onto the two RH-29 flash banks.
 
 ## Tests
 

@@ -9,6 +9,7 @@
  *   N-GAGE-QD-emu cid [CID]             show or set the memory card's CID
  */
 #include "card.h"
+#include "datadir.h"
 #include "host.h"
 #include "input.h"
 #include "log.h"
@@ -45,6 +46,10 @@ static void usage(void)
 {
     fprintf(stderr,
             "N-GAGE-QD-emu %s - Nokia N-Gage emulator\n\n"
+            "global options:\n"
+            "  --data-dir DIR   use DIR for flash, C: drive, ROM and settings\n"
+            "                   (default: data/ next to the executable;\n"
+            "                   environment variable: NGAGE_DATA_DIR)\n\n"
             "usage:\n"
             "  N-GAGE-QD-emu install <files|dir>   install the phone's firmware (once): the two\n"
             "                                  service files (e.g. RH2941.0C1 and RH2941.026),\n"
@@ -120,15 +125,12 @@ static void debug_window_open(void)
 }
 
 /* Directory the installed ROM lives in, with a trailing separator.
- * The RH-29 port keeps its own state directory so it never shares the
- * NEM-4 emulator's installed flash, C: drive or settings. */
+ * Defaults to data/ next to the executable so separate development copies
+ * can run side by side; --data-dir or NGAGE_DATA_DIR overrides it. */
 static char *data_dir(void)
 {
-    char *p = SDL_GetPrefPath("", "N-GAGE-QD-emu-rh29");
-    if (!p) {
-        fprintf(stderr, "cannot determine the data directory: %s\n", SDL_GetError());
-    }
-    return p;
+    const char *dir = ng_data_dir();
+    return dir ? SDL_strdup(dir) : NULL;
 }
 
 static char *data_path(const char *file)
@@ -650,7 +652,16 @@ static u8 *load_installed_flash(int *from_rom)
     data = path ? (u8 *)SDL_LoadFile(path, &size) : NULL;
     SDL_free(path);
     if (!data) {
-        fprintf(stderr, "no firmware installed. Run: N-GAGE-QD-emu install <folder with RH2941.0C1 and RH2941.026>\n");
+        char *dir = data_dir();
+        if (dir) {
+            size_t n = strlen(dir);
+            while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) {
+                dir[--n] = 0;
+            }
+        }
+        fprintf(stderr, "no firmware installed in %s. Run: N-GAGE-QD-emu install <folder with RH2941.0C1 and RH2941.026>\n",
+                dir ? dir : "(data directory)");
+        SDL_free(dir);
         return NULL;
     }
     /* A SYM.ROM dump: its first 8 MB go into the first chip. */
@@ -1149,6 +1160,9 @@ static int cmd_run(int argc, char **argv)
 int main(int argc, char **argv)
 {
     ng_log_set_sink(log_sink);
+    if (!ng_data_dir_parse_args(&argc, argv)) {
+        return 1;
+    }
     if (argc < 2) {
         usage();
         return 1;

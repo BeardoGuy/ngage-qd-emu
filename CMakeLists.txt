@@ -116,7 +116,8 @@ add_executable(N-GAGE-QD-emu
   src/frontend/zipread.c
   src/frontend/aaruimg.c
   src/frontend/ecp.c
-  src/frontend/filter.c)
+  src/frontend/filter.c
+  src/frontend/datadir.c)
 if(NGEMU_AARUFORMAT)
   # aaruformat first: its headers have a md5.h that our core's md5.h would shadow.
   target_link_libraries(N-GAGE-QD-emu PRIVATE aaruformat ngcore SDL3::SDL3-static)
@@ -129,14 +130,15 @@ add_dependencies(N-GAGE-QD-emu frame_png_header)
 
 # Small GUI launcher for the emulator (separate from the existing exe).
 if(WIN32)
-  add_executable(launcher WIN32 src/launcher/launcher.c)
+  add_executable(launcher WIN32 src/launcher/launcher.c src/frontend/datadir.c)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
     # Zig's cc driver does not always honor -mwindows; set the PE subsystem explicitly.
     target_link_options(launcher PRIVATE "-Wl,--subsystem,windows")
   endif()
 else()
-  add_executable(launcher src/launcher/launcher.c)
+  add_executable(launcher src/launcher/launcher.c src/frontend/datadir.c)
 endif()
+target_include_directories(launcher PRIVATE src/frontend)
 target_link_libraries(launcher PRIVATE SDL3::SDL3-static)
 target_compile_options(launcher PRIVATE ${NGEMU_WARN})
 
