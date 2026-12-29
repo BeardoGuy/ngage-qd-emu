@@ -58,11 +58,12 @@ project includes no firmware or games.
 
 `launcher` is a separate small GUI front end that starts the emulator
 executable in the same folder. It provides checkboxes for fullscreen,
-LCD-only, LCD-fit, window scale, debug window, a screen filter selector
-(`<`, clickable name, `>`), MMC mode (empty slot, folder, or AaruFormat
-image), Browse and Writable folder, an **Install ROM** panel, plus **Launch
-N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and `Escape` quits.
-Settings (including the selected filter) are kept in `launcher.cfg` in the
+No SIM card (empty SIM holder, `--no-sim`), LCD-only, LCD-fit, window
+scale, debug window, a screen filter selector (`<`, clickable name, `>`),
+MMC mode (empty slot, folder, or AaruFormat image), Browse and Writable
+folder, an **Install ROM** panel, plus **Launch N-GAGE-QD-emu** and **Quit**
+buttons. `Enter` launches and `Escape` quits. Settings (including the
+selected filter and No SIM option) are kept in `launcher.cfg` in the
 emulator's data directory.
 
 Selecting a filter that is only visible once the 176x208 LCD is upscaled
@@ -168,8 +169,9 @@ grid remains visible instead of cancelling out on flat colours.
 `--no-sim` leaves the SIM holder empty: the phone still powers the SIM
 interface, but nothing answers its reset or byte transfers, letting you test
 the handset's no-SIM / "Insert SIM card" behaviour. The setting is preserved
-across a guest software reset. It is a command-line test option and is not
-exposed in the launcher.
+across a guest software reset. In the launcher it is the **No SIM card**
+checkbox (saved as `no_sim=1` in `launcher.cfg`), which passes `--no-sim` to
+the emulator.
 
 ## Window and card dialogs
 

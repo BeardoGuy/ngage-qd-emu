@@ -25,6 +25,7 @@ enum
     CTRL_LCD_ONLY,
     CTRL_LCD_FIT,
     CTRL_DEBUG_WINDOW,
+    CTRL_NO_SIM,
     CTRL_FILTER_PREV,
     CTRL_FILTER_CYCLE,
     CTRL_FILTER_NEXT,
@@ -55,6 +56,7 @@ typedef struct Launcher
     int lcd_only;
     int lcd_fit;
     int debug_window;
+    int no_sim;
     int filter;
     int scale;
     int card_mode;
@@ -244,6 +246,9 @@ static void load_config(Launcher *l)
         } else if (!strncmp(line, "debug_window=", 13)) {
             l->debug_window = atoi(line + 13) != 0;
             found = 1;
+        } else if (!strncmp(line, "no_sim=", 7)) {
+            l->no_sim = atoi(line + 7) != 0;
+            found = 1;
         } else if (!strncmp(line, "filter=", 7)) {
             int k;
             for (k = 0; k < FILTER_COUNT; k++) {
@@ -296,8 +301,8 @@ static void save_config(const Launcher *l)
     }
     len = (size_t)SDL_snprintf(text, sizeof text,
                                "fullscreen=%d\nlcd_only=%d\nlcd_fit=%d\ndebug_window=%d\n"
-                               "filter=%s\nscale=%d\ncard_mode=%d\nwritable=%d\ncard_path=%s\n",
-                               l->fullscreen, l->lcd_only, l->lcd_fit, l->debug_window,
+                               "no_sim=%d\nfilter=%s\nscale=%d\ncard_mode=%d\nwritable=%d\ncard_path=%s\n",
+                               l->fullscreen, l->lcd_only, l->lcd_fit, l->debug_window, l->no_sim,
                                k_filter_names[l->filter], l->scale, l->card_mode, l->writable,
                                l->card_path);
     if (len >= sizeof text) {
@@ -484,10 +489,11 @@ static int build_layout(UiRect *rects)
         rects[n].r.h = (ch);           \
         n++;                           \
     } while (0)
-    ADD_RECT(CTRL_FULLSCREEN, 20, 82, 356, 24);
+    ADD_RECT(CTRL_FULLSCREEN, 20, 82, 236, 24);
     ADD_RECT(CTRL_LCD_ONLY, 20, 108, 372, 24);
     ADD_RECT(CTRL_LCD_FIT, 20, 134, 456, 24);
     ADD_RECT(CTRL_DEBUG_WINDOW, 276, 156, 244, 32);
+    ADD_RECT(CTRL_NO_SIM, 276, 80, 244, 28);
     ADD_RECT(CTRL_FILTER_PREV, 126, 189, 26, 26);
     ADD_RECT(CTRL_FILTER_CYCLE, 158, 188, 244, 28);
     ADD_RECT(CTRL_FILTER_NEXT, 408, 189, 26, 26);
@@ -564,6 +570,10 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
     draw_check(ren, 24, 84, 16, l->fullscreen, hover == CTRL_FULLSCREEN);
     SDL_SetRenderDrawColor(ren, 226, 232, 240, 255);
     draw_text(ren, 48, 84, 2, "Fullscreen");
+
+    draw_check(ren, 280, 84, 16, l->no_sim, hover == CTRL_NO_SIM);
+    SDL_SetRenderDrawColor(ren, 226, 232, 240, 255);
+    draw_text(ren, 304, 84, 2, "No SIM card");
 
     draw_check(ren, 24, 110, 16, l->lcd_only, hover == CTRL_LCD_ONLY);
     draw_text(ren, 48, 110, 2, "LCD only (no bezel)");
@@ -871,6 +881,9 @@ static int launch_emulator(Launcher *l)
     if (l->debug_window) {
         args[n++] = "--debug-window";
     }
+    if (l->no_sim) {
+        args[n++] = "--no-sim";
+    }
     if (l->scale != 1) {
         SDL_snprintf(scale_buf, sizeof scale_buf, "%d", l->scale);
         args[n++] = "--scale";
@@ -993,6 +1006,10 @@ int main(int argc, char **argv)
                             break;
                         case CTRL_DEBUG_WINDOW:
                             l.debug_window = !l.debug_window;
+                            clear_error(&l);
+                            break;
+                        case CTRL_NO_SIM:
+                            l.no_sim = !l.no_sim;
                             clear_error(&l);
                             break;
                         case CTRL_FILTER_PREV:

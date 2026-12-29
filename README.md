@@ -79,6 +79,7 @@ folder as `N-GAGE-QD-emu.exe` and run it to choose:
 - LCD-only (no bezel) or LCD-fit (stretched/letterboxed)
 - window scale (1x-4x)
 - debug window (opens a separate console window with the emulator log)
+- empty SIM holder (`--no-sim`, **No SIM card**)
 - screen scaling filter: Nearest, Linear, Dot, Dot PSP Color, LCD grid or Grayscale
 - MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
 - writable folder card (`--mmc-writable`)

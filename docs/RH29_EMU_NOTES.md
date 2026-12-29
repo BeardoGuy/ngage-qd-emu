@@ -121,7 +121,8 @@ body 3 seconds after pressing Menu with the old behaviour.
 The core also has a `--no-sim` test option (`ng_asic_set_sim_absent()` in
 `asic.c`): the SIM holder is left empty, the interface powers up but the
 card never answers reset or byte transfers, and the flag survives a guest
-software reset.
+software reset. The launcher exposes it as the **No SIM card** checkbox and
+passes `--no-sim` to the emulator.
 
 The core now ports the upstream NEM-4 SIM interface fixes:
 
