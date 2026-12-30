@@ -177,7 +177,14 @@ sound, scripted input and troubleshooting.
 - [Known issues](docs/KNOWN-ISSUES.md)
 - [RH-29 port and technical notes](docs/RH29_EMU_NOTES.md)
 
+## Credits
+
+- **Michael Fitzmayer** for his ngage-emu https://github.com/ngagesdk/ngage-emu/ ,this project started as a fork of his repo when it didn't used to support the RH-29 N-Gage QD and was only meant for NEM-4. He did all the initial groundwork and was very open to feedback. Thanks man.
+- **RazvanG** did the firmware research and reverse engineering with me for a long time; this project also includes his research into how the ECP, the copy protection of some N-Gage games, works. The emulator's support for ECP-protected games is built on this work. Also, the time sync function with PC also comes from his research. Thanks a lot for keeping the N-Gage Community alive!
+
 ## License
 
 Copyright 2026 BeardoGuy. Released under the MIT license. See
 [LICENSE.md](LICENSE.md).
+
+[![Co-created with AI](https://madebyhuman.iamjarl.com/badges/co-created-white.svg)](https://madebyhuman.iamjarl.com)
