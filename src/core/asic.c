@@ -3632,6 +3632,12 @@ void ng_asic_set_sim_absent(NgAsic *a, int absent)
     a->sim_absent = absent != 0;
 }
 
+void ng_asic_set_rtc_time(NgAsic *a, u64 seconds_of_day)
+{
+    a->rtc_start = seconds_of_day % 86400u;
+    a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE;
+}
+
 /* NgIoTicks for the register part of the window. */
 static int regs_ticks(void *ctx, u32 off, int write)
 {

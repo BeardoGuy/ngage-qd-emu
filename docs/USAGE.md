@@ -77,8 +77,9 @@ project includes no firmware or games.
 
 `launcher` is a separate small GUI front end that starts the emulator
 executable in the same folder. It provides checkboxes for fullscreen,
-No SIM card (empty SIM holder, `--no-sim`), LCD-only, LCD-fit, window
-scale, debug window, a screen filter selector (`<`, clickable name, `>`),
+No SIM card (empty SIM holder, `--no-sim`), Sync PC time (`--sync-time`),
+LCD-only, LCD-fit, window scale, debug window, a screen filter selector
+(`<`, clickable name, `>`),
 MMC mode (empty slot, folder, or AaruFormat image), Browse and Writable
 folder, an **Install ROM** panel, plus **Keymap** (opens a separate keymapper
 window), **Launch N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and
@@ -143,6 +144,7 @@ an empty MMC slot.
 --wav FILE         record phone sound (16-bit mono 48 kHz) to FILE
 --card-toggle N    eject/insert the MMC card at CPU cycle N (repeatable, up to 16)
 --no-sim           leave the SIM holder empty (test no-SIM behaviour)
+--sync-time        set the phone calendar and RTC from the host PC's local date/time
 --press C KEY      headless: hold KEY from CPU cycle C for 100 ms (repeatable, up to 32)
 --fresh            ignore kept C: drive and settings; keep nothing from the run
 --screenshot F     save the LCD framebuffer to BMP file F at the end
@@ -192,6 +194,24 @@ the handset's no-SIM / "Insert SIM card" behaviour. The setting is preserved
 across a guest software reset. In the launcher it is the **No SIM card**
 checkbox (saved as `no_sim=1` in `launcher.cfg`), which passes `--no-sim` to
 the emulator.
+
+### Host time sync
+
+`--sync-time` sets the phone's calendar and RTC from the host PC's local
+date and time at startup. The same option is available as the launcher's
+**Sync PC time** checkbox (saved as `sync_time=1` in `launcher.cfg`) or the
+`NGAGE_SYNC_TIME=1` environment variable.
+
+The emulator provisions the phone's native ENOS PMM calendar records
+(tag `0xD4F4`) in the active PMM catalogue and re-anchors the UEM hardware
+day counter at zero, so the phone displays the host date/time instead of
+advancing the stored default calendar. If the PMM area is still erased, it
+first creates the standard PMM catalogue and factory-format record. On a
+newly installed phone the original firmware first-boot time prompt remains
+guest-owned; confirm it once, and later launches with sync enabled re-apply
+the PC time. Without `--sync-time` the previous RTC behaviour is unchanged.
+This follows the native PMM calendar provisioning approach used by
+`project-iterum`.
 
 ## Window and card dialogs
 

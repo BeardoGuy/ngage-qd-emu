@@ -298,6 +298,32 @@ ran at ~64%). `ngcore-tests` 593/593 and `ngfront-tests` 29/29 pass with the
 ported timing model; boot reaches the idle screen at ~30 s and Asphalt
 reaches its menu and an active race normally.
 
+## Host time sync (`--sync-time`)
+
+Ported the startup clock provisioning approach from
+`razvang-dev/project-iterum` (`core/src/provision.cpp` and
+`core/src/main.cpp`). The CLI option `--sync-time`, the launcher checkbox
+**Sync PC time** (`sync_time=` in `launcher.cfg`) and the environment
+variable `NGAGE_SYNC_TIME=1` apply the host PC's local date/time before
+boot.
+
+`ng_machine_sync_host_time()` (`machine.c`) reads the active ENOS PMM
+catalogue in the last 64 KiB of flash chip 0 and updates the two active
+calendar payloads (record tag `0xD4F4`, subrecords 0 and 1) with Symbian
+TTime microseconds (`epoch 62168256000000000`). If the whole PMM area is
+still erased it first writes the standard PMM active/spare layout and
+factory-format request record, matching the phone's own first-boot layout.
+It then re-anchors the UEM day counter at zero and sets the time-of-day via
+`ng_asic_set_rtc_time()`; the UEM clock-set flag remains `0xC0`. PMM edits
+are kept through `FLASH-CHANGES.BIN` like other phone flash changes.
+
+Verified on a completed v4.10 state: the home screen changed from the
+stored calendar plus old day-counter date (`Mo 22/03/2004`) to the host
+date (`We 30/12/2026`) and host time. A fresh erased install was also
+provisioned correctly (PMM records written, C: formatted normally). As with
+project-iterum, the original firmware first-boot time prompt remains
+guest-owned; restarting with sync enabled re-applies the host time.
+
 ## Frontend data directory and kept flash changes
 
 * `src/frontend/datadir.c` defaults to `data/` next to the executable and

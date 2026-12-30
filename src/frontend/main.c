@@ -84,6 +84,8 @@ static void usage(void)
             "  --card-toggle N  eject/insert the MMC card at CPU cycle N (repeatable,\n"
             "                   up to 16; for scripted RH-29 hot-swap tests)\n"
             "  --no-sim         leave the SIM holder empty (test no-SIM behaviour)\n"
+            "  --sync-time      set the phone calendar and RTC from the host local\n"
+            "                   date/time at startup (also NGAGE_SYNC_TIME=1)\n"
             "  --press C KEY    headless: hold key KEY from CPU cycle C for 100 ms\n"
             "                   (repeatable, up to 32; names from \"N-GAGE-QD-emu keys\")\n"
             "  --fresh          start from the installed firmware: ignore the kept\n"
@@ -958,6 +960,24 @@ static unsigned long long host_local_seconds(void)
     return (unsigned long long)(SDL_NS_TO_SECONDS(now) + dt.utc_offset);
 }
 
+/* Host local date and time, for --sync-time. */
+static int host_local_datetime(int *year, int *month, int *day,
+                               int *hour, int *minute, int *second)
+{
+    SDL_Time now;
+    SDL_DateTime dt;
+    if (!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now, &dt, true)) {
+        return 0;
+    }
+    *year = dt.year;
+    *month = dt.month;
+    *day = dt.day;
+    *hour = dt.hour;
+    *minute = dt.minute;
+    *second = dt.second;
+    return 1;
+}
+
 static int cmd_run(int argc, char **argv)
 {
     NgHostOptions opt;
@@ -966,7 +986,7 @@ static int cmd_run(int argc, char **argv)
     char imei[NG_IMEI_DIGITS + 1], err[160], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
     u8 base_cid[NG_CID_BYTES];
     int i, trace = 0, lenient = 0, code, from_rom, fresh = 0, writable = 0, verbose = 0, cid_fixed = 0;
-    int no_sim = 0;
+    int no_sim = 0, sync_time = 0;
     u64 trace_from = 0;
     u8 *flash, *image;
     NgMachine *m;
@@ -976,6 +996,12 @@ static int cmd_run(int argc, char **argv)
     memset(&opt, 0, sizeof opt);
     memset(&slot, 0, sizeof slot);
     memset(&card, 0, sizeof card);
+    {
+        const char *st = SDL_getenv("NGAGE_SYNC_TIME");
+        if (st && *st && strcmp(st, "0") != 0) {
+            sync_time = 1;
+        }
+    }
     ng_keymap_load(&keymap, ng_data_dir());
     opt.keymap = &keymap;
     for (i = 0; i < argc; i++) {
@@ -1002,6 +1028,8 @@ static int cmd_run(int argc, char **argv)
             writable = 1;
         } else if (!strcmp(argv[i], "--no-sim")) {
             no_sim = 1;
+        } else if (!strcmp(argv[i], "--sync-time")) {
+            sync_time = 1;
         } else if (!strcmp(argv[i], "--debug-window")) {
             /* The console was opened before option parsing. */
         } else if (!strcmp(argv[i], "--fullscreen")) {
@@ -1128,7 +1156,18 @@ static int cmd_run(int argc, char **argv)
     load_installed_adsp(m);
     ng_asic_set_sim_absent(&m->asic, no_sim);
     memcpy(m->imei, imei, sizeof m->imei);
-    m->asic.rtc_start = host_local_seconds();
+    if (sync_time) {
+        int year, month, day, hour, minute, second;
+        if (host_local_datetime(&year, &month, &day, &hour, &minute, &second) &&
+            ng_machine_sync_host_time(m, year, month, day, hour, minute, second)) {
+            /* ng_machine_sync_host_time set the UEM RTC time of day. */
+        } else {
+            fprintf(stderr, "host time sync could not be applied; using the default RTC\n");
+            m->asic.rtc_start = host_local_seconds();
+        }
+    } else {
+        m->asic.rtc_start = host_local_seconds();
+    }
     m->card_inserted = 0;
     if (slot.loaded && !ng_card_slot_apply(&slot, m, err, (int)sizeof err)) {
         fprintf(stderr, "%s\n", err);

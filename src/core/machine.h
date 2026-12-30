@@ -63,6 +63,12 @@ ArmStop ng_machine_run(NgMachine *m, u64 cycles);
 /* The host reports the held keys whenever they change. */
 void ng_machine_set_keys(NgMachine *m, u32 keys);
 
+/* Provision the phone's native PMM calendar and UEM RTC with the host's
+ * local date and time before boot (the optional --sync-time service).
+ * Returns 1 on success; on 0 the machine is unchanged. */
+int ng_machine_sync_host_time(NgMachine *m, int year, int month, int day,
+                              int hour, int minute, int second);
+
 /* Memory card hot swap (RH-29 hotswapdrv.ldd): inserts the card held in
  * m->card, ejects it, or toggles it. Returns 1 when a card is in the slot
  * afterwards, 0 when the slot is empty (or there is no card to insert). */

@@ -83,6 +83,7 @@ folder as `N-GAGE-QD-emu.exe` and run it to choose:
 - window scale (1x-4x)
 - debug window (opens a separate console window with the emulator log)
 - empty SIM holder (`--no-sim`, **No SIM card**)
+- sync the phone clock to the PC at startup (`--sync-time`, **Sync PC time**)
 - keymap editor (**Keymap** opens a separate window for keyboard and gamepad bindings)
 - screen scaling filter: Nearest, Linear, Dot, Dot PSP Color, LCD grid or Grayscale
 - MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
@@ -143,11 +144,23 @@ N-GAGE-QD-emu run --lcd-only            # 176x208 LCD only, no bezel
 N-GAGE-QD-emu run --lcd-fit             # LCD only, stretched/letterboxed to fill
 N-GAGE-QD-emu run --lcd-only --scale 3 --filter dotpsp_color_mobile
 N-GAGE-QD-emu run --no-sim               # boot with an empty SIM holder
+N-GAGE-QD-emu run --sync-time            # set phone date/time from the host PC
 ```
 
 In a windowed run, `F9` ejects a present MMC card; when the slot is empty it
 opens a dark-themed dialog to attach an AaruFormat image (`.aaruf`) or a
 folder card (up to 1 GB).
+
+### Host time sync
+
+`--sync-time` (or `NGAGE_SYNC_TIME=1`, or the launcher's **Sync PC time**
+checkbox) provisions the phone's native PMM calendar with the PC's local
+date and time at startup and re-anchors the UEM RTC day counter at zero, so
+the phone shows the host date and time. On a freshly installed phone the
+firmware's own first-boot time prompt remains; confirm it once and later
+runs with sync enabled re-apply the PC time. This uses the same native PMM
+calendar provisioning approach as `project-iterum`. See
+[Running and using N-GAGE-QD-emu](docs/USAGE.md) for details.
 
 See [Running and using N-GAGE-QD-emu](docs/USAGE.md) for command-line
 options, controls, firmware installation, memory cards, LCD-only modes,

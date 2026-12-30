@@ -134,6 +134,250 @@ static void cdrive_first_boot(NgMachine *m)
     m->cpu.fw_hook = hook;
     m->cpu.fw_hook_ctx = m;
 }
+/* --- optional host time sync ------------------------------------------------
+ * Ported from project-iterum's native PMM calendar provisioning. The active
+ * ENOS PMM catalogue lives in the last 64 KiB of flash chip 0. Its two
+ * active date/time payloads (record tag 0xD4F4, subrecords 0 and 1) are
+ * Symbian TTime microseconds; the UEM day counter is re-anchored at zero so
+ * rtc.dll reads the provisioned calendar plus the host local time of day. */
+#define PMM_BASE_RH29   0x00FF0000u
+#define PMM_BASE_NEM4   0x007F0000u
+#define PMM_SPAN        0x00010000u
+#define PMM_SYMBIAN_EPOCH_US 62168256000000000ull /* 1970-01-01 in TTime */
+
+static u16 pmm_rd16(const u8 *p)
+{
+    return (u16)(p[0] | (p[1] << 8));
+}
+
+static u32 pmm_rd32(const u8 *p)
+{
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static u64 pmm_rd64(const u8 *p)
+{
+    return (u64)pmm_rd32(p) | ((u64)pmm_rd32(p + 4) << 32);
+}
+
+static void pmm_wr64(u8 *p, u64 v)
+{
+    u32 i;
+    for (i = 0; i < 8; i++) {
+        p[i] = (u8)(v >> (i * 8u));
+    }
+}
+
+static size_t machine_chip0_size(const NgMachine *m)
+{
+    return m->model == NG_MODEL_RH29 ? 0x01000000u : 0x00800000u;
+}
+
+static int machine_cdrive_erased(const NgMachine *m)
+{
+    size_t base = machine_chip0_size(m) + 0x400000u, i;
+    for (i = 0; i < 0x400000u; i++) {
+        if (m->rom[base + i] != 0xFFu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int machine_pmm_is_blank(const NgMachine *m)
+{
+    size_t base = machine_chip0_size(m) - PMM_SPAN, i;
+    for (i = 0; i < PMM_SPAN; i++) {
+        if (m->rom[base + i] != 0xFFu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void machine_pmm_provision_fresh(NgMachine *m)
+{
+    static const u8 active[16] = {
+        0xF0, 0xF0, 0xF8, 0xFF, 2, 0, 'P', 'M',
+        'M', 'C', 'A', 'T', 1, 0, 0, 0
+    };
+    static const u8 area[12] = {
+        0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0xFF, 0xFF
+    };
+    static const u8 spare[16] = {
+        0xF0, 0xF0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0
+    };
+    static const u8 record[14] = {
+        0xF4, 0xD4, 3, 0, 0x55, 0xFF, 0xFF, 0xFF, 2, 0, 0x2E, 0, 105, 0
+    };
+    size_t base = machine_chip0_size(m) - PMM_SPAN;
+    unsigned j;
+    if (m->model == NG_MODEL_RH29) {
+        for (j = 0; j < 8; j++) {
+            u8 *at = m->rom + base + (size_t)j * 0x2000u;
+            if (j == 0 || j == 6) {
+                memcpy(at, active, sizeof active);
+                memcpy(at + 16, area, sizeof area);
+                if (j == 6) {
+                    at[18] = 2;
+                }
+            } else {
+                memcpy(at, spare, sizeof spare);
+            }
+        }
+    } else {
+        memcpy(m->rom + base, active, sizeof active);
+        memcpy(m->rom + base + 16, area, sizeof area);
+        memcpy(m->rom + base + 0x4000u, spare, sizeof spare);
+    }
+    memcpy(m->rom + base + 0x20u, record, sizeof record);
+    ng_log(NG_LOG_INFO, "host time sync: provisioned erased PMM catalogue [HYP]");
+}
+
+int ng_machine_sync_host_time(NgMachine *m, int year, int month, int day,
+                              int hour, int minute, int second)
+{
+    static const u8 active[16] = {
+        0xF0, 0xF0, 0xF8, 0xFF, 2, 0, 'P', 'M',
+        'M', 'C', 'A', 'T', 1, 0, 0, 0
+    };
+    static const u8 area[12] = {
+        0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0xFF, 0xFF
+    };
+    static const u8 fresh_record[14] = {
+        0xF4, 0xD4, 3, 0, 0x55, 0xFF, 0xFF, 0xFF, 2, 0, 0x2E, 0, 105, 0
+    };
+    static const int month_days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int i;
+    int64_t days = 0;
+    u64 tod, time_us;
+    size_t chip0, base, step, active_at = 0, chain_end = 0, date_at[2] = { 0, 0 };
+    int found_area = 0, fresh, sub;
+    u8 *data = m->rom;
+
+    if (year < 1970 || year > 2099 || month < 1 || month > 12 || hour < 0 || hour > 23 ||
+        minute < 0 || minute > 59 || second < 0 || second > 59) {
+        ng_log(NG_LOG_WARN, "host time sync: local date/time is outside the supported 1970-2099 range");
+        return 0;
+    }
+    {
+        int leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+        int maxday = month_days[month - 1] + (month == 2 && leap);
+        if (day < 1 || day > maxday) {
+            ng_log(NG_LOG_WARN, "host time sync: invalid host date");
+            return 0;
+        }
+    }
+    for (i = 1970; i < year; i++) {
+        days += 365 + (i % 4 == 0 && (i % 100 != 0 || i % 400 == 0));
+    }
+    for (i = 1; i < month; i++) {
+        days += month_days[i - 1] + (i == 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)));
+    }
+    days += day - 1;
+    tod = (u64)hour * 3600u + (u64)minute * 60u + (u64)second;
+    time_us = PMM_SYMBIAN_EPOCH_US + ((u64)days * 86400u + tod) * 1000000u;
+
+    if (!m || !m->rom) {
+        return 0;
+    }
+    chip0 = machine_chip0_size(m);
+    base = chip0 - PMM_SPAN;
+    step = m->model == NG_MODEL_RH29 ? 0x2000u : 0x4000u;
+
+    if (machine_pmm_is_blank(m)) {
+        if (!machine_cdrive_erased(m)) {
+            ng_log(NG_LOG_WARN, "host time sync: PMM is blank but C: is not erased; complete a boot first");
+            return 0;
+        }
+        machine_pmm_provision_fresh(m);
+    }
+
+    {
+        size_t o;
+        for (o = base; o < base + PMM_SPAN; o += step) {
+            if (!memcmp(data + o, active, sizeof active) &&
+                !memcmp(data + o + 16, area, sizeof area)) {
+                if (found_area) {
+                    ng_log(NG_LOG_WARN, "host time sync: multiple PMM calendar catalogues not recognized");
+                    return 0;
+                }
+                active_at = o;
+                found_area = 1;
+            }
+        }
+    }
+    if (!found_area) {
+        ng_log(NG_LOG_WARN, "host time sync: native PMM calendar catalogue not recognized");
+        return 0;
+    }
+
+    {
+        size_t x = 32;
+        while (x + 12 <= step) {
+            const u8 *p = data + active_at + x;
+            u16 tag = pmm_rd16(p), subrec = pmm_rd16(p + 2);
+            u16 len = pmm_rd16(p + 8), next = pmm_rd16(p + 10);
+            if (tag == 0xFFFFu) {
+                chain_end = x;
+                break;
+            }
+            if ((size_t)next != x + 12u + len || (size_t)next > step) {
+                ng_log(NG_LOG_WARN, "host time sync: invalid PMM record chain");
+                return 0;
+            }
+            if (tag == 0xD4F4u && subrec < 2) {
+                if (len != 8 || pmm_rd32(p + 4) != 0xFFFFFF55u || date_at[subrec]) {
+                    ng_log(NG_LOG_WARN, "host time sync: invalid or duplicate PMM calendar record");
+                    return 0;
+                }
+                date_at[subrec] = active_at + x + 12;
+            }
+            x = (size_t)next;
+        }
+    }
+    if (!found_area || !chain_end) {
+        ng_log(NG_LOG_WARN, "host time sync: PMM calendar record chain not recognized");
+        return 0;
+    }
+    fresh = !date_at[0] && !date_at[1] && machine_cdrive_erased(m) && chain_end == 0x2Eu &&
+            !memcmp(data + active_at + 32, fresh_record, sizeof fresh_record);
+    if (fresh) {
+        size_t k;
+        for (k = chain_end; k < step; k++) {
+            if (data[active_at + k] != 0xFFu) {
+                fresh = 0;
+                break;
+            }
+        }
+    }
+    if (!fresh && (!date_at[0] || !date_at[1])) {
+        ng_log(NG_LOG_WARN, "host time sync: native PMM calendar records missing (complete first boot once with sync off)");
+        return 0;
+    }
+    if (fresh) {
+        size_t end = chain_end;
+        for (sub = 0; sub < 2; sub++) {
+            size_t at = active_at + end;
+            u8 *p = data + at;
+            p[0] = 0xF4; p[1] = 0xD4; p[2] = (u8)sub; p[3] = 0;
+            p[4] = 0x55; p[5] = 0xFF; p[6] = 0xFF; p[7] = 0xFF;
+            p[8] = 8; p[9] = 0;
+            p[10] = (u8)(end + 20u);
+            p[11] = (u8)((end + 20u) >> 8);
+            date_at[sub] = at + 12;
+            end += 20;
+        }
+    }
+    pmm_wr64(data + date_at[0], time_us);
+    pmm_wr64(data + date_at[1], time_us);
+    ng_asic_set_rtc_time(&m->asic, tod);
+    ng_log(NG_LOG_INFO, "host time sync: %04d-%02d-%02d %02d:%02d:%02d local (PMM calendar + UEM RTC day 0) [HYP]",
+           year, month, day, hour, minute, second);
+    return 1;
+}
+
 #define SDRAM_SIZE   0x01000000u
 #define SDRAM_COST_N 13
 #define SDRAM_COST_S 13
