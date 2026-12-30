@@ -3,9 +3,10 @@
 [![Continuous Integration](https://github.com/BeardoGuy/ngage-qd-emu/actions/workflows/continuous-integration.yml/badge.svg?branch=main)](https://github.com/BeardoGuy/ngage-qd-emu/actions/workflows/continuous-integration.yml)
 
 A Nokia N-Gage QD emulator for the RH-29 model (`WD2` / `STARLIGHT`),
-running Symbian OS 6.1 / Series 60 v1. It boots the genuine RH-29 v4.10 or
-v4.60 system ROM on an emulated ARM920T (TI ARM915T) and emulates the N-Gage
-QD hardware underneath.
+running Symbian OS 6.1 / Series 60 v1. It boots genuine RH-29 system firmware
+(retail v3.15, v4.00, v4.10, v4.60 and v5.00, plus the d2.35 prototype
+developer package) on an emulated ARM920T (TI ARM915T) and emulates the
+N-Gage QD hardware underneath.
 
 <p align="center">
   <img src="media/screenshot-asphalt.png" width="400" alt="Asphalt Urban GT running in N-GAGE-QD-emu">
@@ -20,6 +21,7 @@ Tested with *Asphalt Urban GT* and *Asphalt 2* from a folder card.
 | Part | Status |
 | --- | --- |
 | ARM9 processor (ARM, Thumb, MMU) | Done; instruction timing, caches, write buffer and memory timing modelled |
+| Firmware | Retail v3.15, v4.00, v4.10, v4.60 and v5.00 and the d2.35 prototype; see [firmware compatibility](docs/COMPATIBILITY.md) |
 | RH-29 ASIC, timers and interrupts | Done; LCD, keypad, MMC, audio and UEM paths modelled |
 | Screen | Works; RH-29 panel ID and 2A/2B/2C window protocol |
 | Keypad | Works; QD layout 3 D/E matrix |
@@ -31,7 +33,8 @@ Tested with *Asphalt Urban GT* and *Asphalt 2* from a folder card.
 | Battery, charger, power sensors | Fixed values; UEM watchdog and power key modelled |
 | FM radio, USB, infrared | Not present on RH-29; no devices instantiated |
 
-Details: [Accuracy and limitations](docs/ACCURACY.md),
+Details: [Firmware compatibility](docs/COMPATIBILITY.md),
+[Accuracy and limitations](docs/ACCURACY.md),
 [RH-29 hardware facts](docs/HARDWARE.md) and
 [Known issues](docs/KNOWN-ISSUES.md).
 
@@ -96,7 +99,11 @@ folder is next to the source tree.
 ## Install firmware
 
 Obtain the official firmware service package for the Nokia N-Gage QD
-(RH-29). The v4.10 and v4.60 packages are supported:
+(RH-29). The installer supports retail v3.15, v4.00 (including the Chinese
+single-file combined builds), v4.10, v4.60 and v5.00 packages, plus the
+d2.35 prototype developer package; see
+[Firmware compatibility](docs/COMPATIBILITY.md) for the full tested chart.
+The v4.10 and v4.60 files are listed here as reference MD5s:
 
 | File | Role | MD5 |
 |---|---|---|
@@ -104,6 +111,12 @@ Obtain the official firmware service package for the Nokia N-Gage QD
 | `RH2941.026` | v4.10 language pack | `b1abafcbfcf8d69472bf196638428ace` |
 | `RH2946.0C1` | v4.60 MCU | `d75d37cb4a3cffe48c881c1754de5810` |
 | `RH2946.0S5` | v4.60 language pack | `d65fdde7287947efb66cec137f1378e7` |
+
+**Developer ROM support:** the d2.35 prototype developer package
+(`RH29D235.0C1` + `RH29D235.002`) is supported and boots to the setup screen.
+A plain 4.10 Game Developer runtime ROM dump is only a post-remap CPU view
+and is not a complete bootable flash image without the matching pre-remap
+low flash/service firmware.
 
 ```sh
 N-GAGE-QD-emu install <folder-containing-firmware>
@@ -145,6 +158,7 @@ sound, scripted input and troubleshooting.
 - [Build guide](docs/BUILD.md)
 - [Usage guide](docs/USAGE.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Firmware compatibility](docs/COMPATIBILITY.md)
 - [Accuracy and limitations](docs/ACCURACY.md)
 - [RH-29 hardware facts](docs/HARDWARE.md)
 - [Known issues](docs/KNOWN-ISSUES.md)

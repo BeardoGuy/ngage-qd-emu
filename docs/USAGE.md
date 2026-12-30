@@ -2,7 +2,7 @@
 
 ## Firmware installation
 
-Install the two official RH-29 service firmware files, or the folder that
+Install the official RH-29 service firmware files, or the folder that
 contains them:
 
 ```sh
@@ -11,6 +11,24 @@ N-GAGE-QD-emu info
 ```
 
 Supported packages:
+
+| Profile | Files | Role |
+|---|---|---|
+| v3.15 | `RH2931.5C1` + any `RH2931.5xx` PPM | MCU + language pack |
+| v4.00 APAC | `RH2940.0C1` + any `RH2940.xxx` PPM | MCU + language pack |
+| v4.00 Chinese combined | `RH2940.0C2`, `0C3` or `0C4` | Single MCU+PPM file |
+| d2.35 prototype | `RH29D235.0C1` + `RH29D235.002` | Developer prototype MCU + language pack |
+| v4.10 | `RH2941.0C1` + `RH2941.026` | MCU + language pack |
+| v4.60 | `RH2946.0C1` + `RH2946.0S5` | MCU + language pack |
+| v5.00 | `RH2950.0C9` | Single MCU+PPM file |
+
+`Compare/RH2940.0C1` is byte-identical to APAC `RH2940.0C1`. See
+[Firmware compatibility](COMPATIBILITY.md) for the full tested chart of
+working packages and language-pack variants. When a folder holds several
+MCU or language-pack variants, select the specific pair; for a folder with
+one package, **Folder...** selects it automatically.
+
+Reference MD5 values for the v4.10 and v4.60 files:
 
 | Profile | Files | Role | MD5 |
 |---|---|---|---|

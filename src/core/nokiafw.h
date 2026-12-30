@@ -55,6 +55,7 @@ typedef struct NgFwInfo
     u32 type20;     /* 0x20 records (RH-29 MCU Bluetooth/aux stream) */
     u32 type21;     /* 0x21 records (RH-29 MCU aggregate marker) */
     int is_mcu;     /* 1 for the MCU-side file of the detected model */
+    int has_ppm;    /* 1 when the file also carries the PPM/language blocks */
 } NgFwInfo;
 
 /* Checks a firmware file without writing anything. Returns 1, or 0 with a

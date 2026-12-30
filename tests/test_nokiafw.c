@@ -92,6 +92,14 @@ void test_nokiafw(void)
             CHECK_EQ("plain words", memcmp(image + 0xA000, plain, sizeof plain), 0);
             image[0x174 + 12] ^= 1;
             CHECK_EQ("unknown key", ng_fw_decode(image, err, sizeof err), -1);
+            {
+                /* RH-29 combined files end the coded area at 0x2AE000/0x2AF000. */
+                static const u8 rh29hdr[20] = { 0x00, 0xA0, 0x00, 0x00, 0x00, 0xE0, 0x2A, 0x00,
+                                                0xC4, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                                0x00, 0x00, 0x00, 0x00 };
+                memcpy(image + 0x174, rh29hdr, sizeof rh29hdr);
+                CHECK_EQ("decodes rh29 combined", ng_fw_decode(image, err, sizeof err), 1);
+            }
         }
         free(image);
     }

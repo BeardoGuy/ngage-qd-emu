@@ -52,12 +52,25 @@
 #define AUX_START_INSN_RH29 0x2869u
 #define AUX_START_FORMAT_RH29 0x69u
 /* EStart's `cmp r0, #0x69` address differs between RH-29 firmware versions
- * (v4.10: 0x503E9BCE, v4.60: 0x503E9D86); the instruction encoding is the
- * same. */
-static const u32 rh29_cdrive_format_pcs[] = { 0x503E9BCEu, 0x503E9D86u };
+ * (v3.15, v4.00, v4.10, v4.60, v5.00 and prototypes); find the Thumb test
+ * `movs r4,#0; ldrsh r0,[r5,r4]; cmp r0,#0x69; beq ...` in the ROM. */
 #define CDRIVE_CHIP      1
 #define CDRIVE_OFFSET    0x00400000u
 #define CDRIVE_SIZE      0x00400000u
+
+static u32 rh29_find_cdrive_format_pc(const NgMachine *m)
+{
+    size_t i, end = 0x400000u - 8u;
+    for (i = 0; i < end; i++) {
+        if (m->rom[i] == 0x00 && m->rom[i + 1] == 0x24 &&
+            m->rom[i + 2] == 0x28 && m->rom[i + 3] == 0x5f &&
+            m->rom[i + 4] == 0x69 && m->rom[i + 5] == 0x28 &&
+            (m->rom[i + 7] & 0xF0u) == 0xD0u) {
+            return 0x50000000u + (u32)i + 4u;
+        }
+    }
+    return 0;
+}
 
 static int aux_start_hook(ArmCpu *c, void *ctx)
 {
@@ -101,20 +114,10 @@ static void cdrive_first_boot(NgMachine *m)
         }
     }
     if (m->model == NG_MODEL_RH29) {
-        u32 k;
-        pc = 0;
+        pc = rh29_find_cdrive_format_pc(m);
         expected = AUX_START_INSN_RH29;
         hook = rh29_cdrive_format_hook;
-        insn = NULL;
-        for (k = 0; k < (u32)(sizeof rh29_cdrive_format_pcs / sizeof rh29_cdrive_format_pcs[0]); k++) {
-            u32 cand = rh29_cdrive_format_pcs[k];
-            const u8 *p = m->rom + (cand - 0x50000000u);
-            if ((u16)(p[0] | (p[1] << 8)) == expected) {
-                pc = cand;
-                insn = p;
-                break;
-            }
-        }
+        insn = pc ? m->rom + (pc - 0x50000000u) : NULL;
         if (!pc) {
             return;
         }

@@ -423,11 +423,11 @@ static int install_firmware(Input *in, int n, NgModel *installed_model)
         }
     }
     if (mcu < 0) {
-        fprintf(stderr, "the MCU file is missing (v4.10: RH2941.0C1; v4.60: RH2946.0C1)\n");
+        fprintf(stderr, "the MCU file is missing (give the service MCU file, or a single combined MCU+PPM file)\n");
         return 1;
     }
-    if (!packs) {
-        fprintf(stderr, "the language pack is missing (v4.10: RH2941.026; v4.60: RH2946.0S5); the phone needs both\n");
+    if (!packs && !in[mcu].fw.has_ppm) {
+        fprintf(stderr, "the language pack is missing (e.g. v4.10: RH2941.026; v4.60: RH2946.0S5); the phone needs both\n");
         return 1;
     }
     image = (u8 *)malloc(NG_FLASH_IMAGE_SIZE);
@@ -462,7 +462,8 @@ static int install_firmware(Input *in, int n, NgModel *installed_model)
     remove_installed(ROM_FILE);
     remove_installed(CHANGES_FILE);
     for (i = 0; i < n; i++) {
-        printf("%s %s (%s, %lu blocks)\n", i == mcu ? "MCU file     " : "language pack",
+        const char *role = i == mcu ? (in[i].fw.has_ppm ? "MCU+PPM file " : "MCU file     ") : "language pack";
+        printf("%s %s (%s, %lu blocks)\n", role,
                in[i].path, in[i].fw.name, (unsigned long)in[i].fw.blocks);
     }
     printf("installed the flash of the %s\n  -> %s\n",

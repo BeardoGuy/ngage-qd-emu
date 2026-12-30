@@ -61,6 +61,16 @@ NgModel ng_model_from_flash(const u8 *image)
         image[0x1330000u + 0x0eu] == 0x23 && image[0x1330000u + 0x0fu] == 0x51) {
         return NG_MODEL_RH29;
     }
+    /* Combined images and dumps without a separate PPM header still
+     * identify the model in the ROM header's key id. */
+    if (image[0x17Cu] == 0xC4 && image[0x17Eu] == 0x00 && image[0x17Fu] == 0x00) {
+        if (image[0x17Du] == 0x11) {
+            return NG_MODEL_RH29;
+        }
+        if (image[0x17Du] == 0x0B) {
+            return NG_MODEL_NEM4;
+        }
+    }
     return NG_MODEL_NEM4;
 }
 
@@ -213,6 +223,9 @@ static int walk(const u8 *f, size_t size, NgFwInfo *info, u8 *image,
             }
             if (image) {
                 memcpy(image + off, f + p + 10, len);
+            }
+            if (pa >= 0x02300000u) {
+                info->has_ppm = 1;
             }
             info->blocks++;
             info->bytes += len;
@@ -425,12 +438,16 @@ int ng_fw_decode(u8 *image, char *err, int errlen)
     if (start == 0xFFFFFFFFu) {
         return 0; /* no coded area */
     }
-    /* NEM-4 (V4.03) and RH-29 (v4.10/v4.60) share the same word transform
-     * tables; only the coded range and key id in the ROM header differ. */
+    /* NEM-4 (V4.03) and all RH-29 releases (v3.15, v4.00, v4.02, v4.10,
+     * v4.60, v5.00 and prototypes) share the same word transform tables;
+     * only the coded range end and key id in the ROM header differ.
+     * RH-29 v4.00 Chinese combined files end at 0x2AE000 and v5.00 at
+     * 0x2AF000, while v3.15/v4.10/v4.60 use 0x2AD000. */
     if (!(start == FW_CODED_START &&
           ((end == FW_CODED_END_NEM4 && key == FW_KEY_ID_NEM4 &&
             le32(h + 12) == FW_KEY_0_NEM4 && le32(h + 16) == FW_KEY_1_NEM4) ||
-           (end == FW_CODED_END_RH29 && key == FW_KEY_ID_RH29)))) {
+           (key == FW_KEY_ID_RH29 && end > start && end <= NG_FLASH_IMAGE_SIZE &&
+            (end & 0xFFFu) == 0)))) {
         snprintf(err, (size_t)errlen, "the ROM's coded area (%08lX-%08lX, key %08lX) is not one this "
                                       "emulator can decode",
                  (unsigned long)start, (unsigned long)end, (unsigned long)key);

@@ -110,6 +110,31 @@ and gamepad buttons/stick directions; changes are saved to `keymap.cfg` in
 the active data directory and loaded by the emulator on the next run
 (`src/frontend/keymap.c`, `src/launcher/keymapper.c`).
 
+### Firmware version compatibility
+
+All complete RH-29 firmware packages in the local collection were tested:
+v3.15 (24 language packs), v4.00 APAC (10 language packs), the v4.00 Chinese
+single-file combined builds (`0C2`, `0C3`, `0C4`), the d2.35 prototype
+package, v4.10, v4.60 and v5.00. Every package installs with matching
+MCU/PPM MD5 verification and boots to the Time setup screen. The public
+chart is in `docs/COMPATIBILITY.md`.
+
+Several version-dependent assumptions were fixed:
+* `ng_fw_decode()` accepts the RH-29 coded-area end from the ROM header:
+  0x2AD000 for v3.15/v4.10/v4.60, 0x2AE000 for v4.00 Chinese combined and
+  0x2AF000 for v5.00. The same word transform tables reconstruct all of
+  them with matching stored MD5 digests.
+* `NgFwInfo.has_ppm` marks firmware files carrying PPM/language blocks, so
+  the v4.00 Chinese combined and v5.00 files install as one MCU+PPM file
+  without a separate language pack.
+* The first-boot C: format hook now scans the ROM for the Thumb
+  `movs r4,#0; ldrsh r0,[r5,r4]; cmp r0,#0x69; beq` sequence instead of
+  using fixed v4.10/v4.60 addresses. This fixed the post-AUX-start data
+  abort (far `E59FF044`, reset reason 26) seen on v3.15, the prototype,
+  v4.00 Chinese combined and v5.00 builds.
+* `ng_model_from_flash()` also recognizes RH-29 from the ROM header's key
+  id (`0x17C = 0x11C4`) when a combined image has no separate PPM header.
+
 ### SIM UART timing and application launch (menu freeze fixed)
 
 Opening Menu (or any application) previously left only the top status/title
@@ -336,7 +361,7 @@ Useful harness options:
 * Scripted-key probe on v4.10: time/date setup accepts softkeys, Menu opens
   its grid, and Contacts opens (dialog responds after its initial load).
 * Strict verification passes on stock v4.10 and v4.60.
-* `ngcore-tests`: 593 checks, 0 failures. `ngfront-tests`: 29 checks,
+* `ngcore-tests`: 594 checks, 0 failures. `ngfront-tests`: 40 checks,
   0 failures.
 
 ## Frontend build notes
@@ -435,7 +460,7 @@ tree were re-read. Full hardware facts are in `docs/HARDWARE.md`.
 
 ### Tests and verification
 
-* `ngcore-tests`: 593 checks, 0 failures (includes upstream `test_tone`,
+* `ngcore-tests`: 594 checks, 0 failures (includes upstream `test_tone`,
   `test_cell`, expanded `test_mmc`, flash program-status checks, and new
   `test_model.c` covering RH-29 ADSP gating, MMC slot power, hot swap,
   watchdog, power-key UEM interrupt latch and LCD panel status, plus the
