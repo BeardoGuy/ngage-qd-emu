@@ -117,6 +117,7 @@ add_executable(N-GAGE-QD-emu
   src/frontend/aaruimg.c
   src/frontend/ecp.c
   src/frontend/filter.c
+  src/frontend/keymap.c
   src/frontend/datadir.c)
 if(NGEMU_AARUFORMAT)
   # aaruformat first: its headers have a md5.h that our core's md5.h would shadow.
@@ -130,15 +131,17 @@ add_dependencies(N-GAGE-QD-emu frame_png_header)
 
 # Small GUI launcher for the emulator (separate from the existing exe).
 if(WIN32)
-  add_executable(launcher WIN32 src/launcher/launcher.c src/frontend/datadir.c)
+  add_executable(launcher WIN32 src/launcher/launcher.c src/launcher/keymapper.c
+                 src/frontend/keymap.c src/frontend/datadir.c)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
     # Zig's cc driver does not always honor -mwindows; set the PE subsystem explicitly.
     target_link_options(launcher PRIVATE "-Wl,--subsystem,windows")
   endif()
 else()
-  add_executable(launcher src/launcher/launcher.c src/frontend/datadir.c)
+  add_executable(launcher src/launcher/launcher.c src/launcher/keymapper.c
+                 src/frontend/keymap.c src/frontend/datadir.c)
 endif()
-target_include_directories(launcher PRIVATE src/frontend)
+target_include_directories(launcher PRIVATE src/frontend src/core)
 target_link_libraries(launcher PRIVATE SDL3::SDL3-static)
 target_compile_options(launcher PRIVATE ${NGEMU_WARN})
 
@@ -150,7 +153,7 @@ target_compile_options(ngcore-tests PRIVATE ${NGEMU_WARN})
 add_test(NAME ngcore-tests COMMAND ngcore-tests)
 
 # Input mapping tests (keyboard/gamepad to N-Gage keys; needs SDL, no window).
-add_executable(ngfront-tests tests/test_input.c src/frontend/input.c)
+add_executable(ngfront-tests tests/test_input.c src/frontend/input.c src/frontend/keymap.c)
 target_include_directories(ngfront-tests PRIVATE src/frontend)
 target_link_libraries(ngfront-tests PRIVATE ngcore SDL3::SDL3-static)
 target_compile_options(ngfront-tests PRIVATE ${NGEMU_WARN})

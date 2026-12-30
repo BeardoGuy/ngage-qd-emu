@@ -924,6 +924,9 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
     }
     /* Gamepads already plugged in arrive as GAMEPAD_ADDED events too. */
     ng_input_init(&input);
+    if (opt->keymap) {
+        ng_input_set_keymap(&input, opt->keymap);
+    }
     ng_log(NG_LOG_INFO, "controls: run \"N-GAGE-QD-emu keys\" for the layout; F9 ejects the MMC card or opens the attach dialog");
     sound_open(&snd, opt, 1);
 

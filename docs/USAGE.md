@@ -48,6 +48,7 @@ Files kept in the data directory:
 | `FLASH-CHANGES.BIN` | Phone-written flash blocks (C: drive, settings) kept between runs |
 | `IMEI.txt` | Kept virtual IMEI, when set |
 | `CID.txt` | Kept memory-card CID, when set |
+| `keymap.cfg` | Custom keyboard/gamepad bindings from the Keymap window |
 
 RH-29 has no separate audio DSP; an `ADSP.USB` file is ignored and removed
 by the installer. A `SYM.ROM` dump is accepted as a diagnostic fallback,
@@ -61,10 +62,11 @@ executable in the same folder. It provides checkboxes for fullscreen,
 No SIM card (empty SIM holder, `--no-sim`), LCD-only, LCD-fit, window
 scale, debug window, a screen filter selector (`<`, clickable name, `>`),
 MMC mode (empty slot, folder, or AaruFormat image), Browse and Writable
-folder, an **Install ROM** panel, plus **Launch N-GAGE-QD-emu** and **Quit**
-buttons. `Enter` launches and `Escape` quits. Settings (including the
-selected filter and No SIM option) are kept in `launcher.cfg` in the
-emulator's data directory.
+folder, an **Install ROM** panel, plus **Keymap** (opens a separate keymapper
+window), **Launch N-GAGE-QD-emu** and **Quit** buttons. `Enter` launches and
+`Escape` quits. Settings (including the selected filter and No SIM option)
+are kept in `launcher.cfg` in the emulator's data directory; key bindings are
+kept separately in `keymap.cfg` there.
 
 Selecting a filter that is only visible once the 176x208 LCD is upscaled
 (`Linear`, `Dot (mobile)`, `Dot PSP Color`, `LCD grid`) automatically changes
@@ -240,6 +242,18 @@ yet fully modelled.
 
 Keys are sent to the phone as held keys; the guest's own keypad scanning
 decides what it sees.
+
+### Keymap window
+
+**Keymap** in the launcher header opens a separate `N-GAGE-QD-emu Keymap`
+window listing every N-Gage key with columns for its keyboard and gamepad
+bindings. Click a binding cell and press the new keyboard key, or press a
+gamepad button / move a stick direction. The next input replaces that
+column for the phone key and is removed from any other phone key. Right-click
+a cell clears the binding, **Reset defaults** restores the built-in layout,
+and **Close** (or Escape) closes the window. Changes are saved immediately to
+`keymap.cfg` in the active data directory; the emulator loads that file on
+the next run, and `N-GAGE-QD-emu keys` prints the active layout.
 
 ## Sound
 

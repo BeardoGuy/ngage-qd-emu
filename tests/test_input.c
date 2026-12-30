@@ -84,6 +84,43 @@ int main(int argc, char **argv)
     CHECK("axis negative", ng_input_axis_on(-32768, 0, 0), 1);
     CHECK("axis wrong side", ng_input_axis_on(-32768, 1, 0), 0);
 
+    /* Remapping: a custom map replaces W/Up with I and S/5 with a pad button. */
+    {
+        NgKeyMap map;
+        ng_keymap_defaults(&map);
+        ng_keymap_set_key(&map, NG_KEY_UP, SDL_SCANCODE_I);
+        ng_keymap_set_button(&map, NG_KEY_5, SDL_GAMEPAD_BUTTON_NORTH);
+        ng_keymap_set_axis(&map, NG_KEY_8, SDL_GAMEPAD_AXIS_LEFTY, 1);
+        CHECK("custom key", ng_keymap_find_key(&map, SDL_SCANCODE_I), NG_KEY_UP);
+        CHECK("old key moved", ng_keymap_find_key(&map, SDL_SCANCODE_W), NG_KEY_COUNT);
+        CHECK("old keypad moved", ng_keymap_find_key(&map, SDL_SCANCODE_KP_7), NG_KEY_1);
+        CHECK("custom button", ng_keymap_find_button(&map, SDL_GAMEPAD_BUTTON_NORTH), NG_KEY_5);
+        CHECK("old button moved", ng_keymap_find_button(&map, SDL_GAMEPAD_BUTTON_SOUTH), NG_KEY_COUNT);
+        CHECK("custom axis", ng_keymap_find_axis(&map, SDL_GAMEPAD_AXIS_LEFTY, 1), NG_KEY_8);
+        ng_input_init(&in);
+        ng_input_set_keymap(&in, &map);
+        key(&in, SDL_SCANCODE_I, 1, 0);
+        key(&in, SDL_SCANCODE_W, 1, 0);
+        CHECK("custom input", ng_input_keys(&in), NG_KEY_BIT(NG_KEY_UP));
+        key(&in, SDL_SCANCODE_I, 0, 0);
+        key(&in, SDL_SCANCODE_W, 0, 0);
+        CHECK("old input ignored", ng_input_keys(&in), 0);
+
+        /* Save/load round-trip through keymap.cfg in a temporary directory. */
+        if (SDL_CreateDirectory("ngfront-test-tmp")) {
+            if (ng_keymap_save(&map, "ngfront-test-tmp/")) {
+                NgKeyMap loaded;
+                ng_keymap_load(&loaded, "ngfront-test-tmp/");
+                CHECK("roundtrip key", ng_keymap_find_key(&loaded, SDL_SCANCODE_I), NG_KEY_UP);
+                CHECK("roundtrip button", ng_keymap_find_button(&loaded, SDL_GAMEPAD_BUTTON_NORTH), NG_KEY_5);
+                CHECK("roundtrip axis", ng_keymap_find_axis(&loaded, SDL_GAMEPAD_AXIS_LEFTY, 1), NG_KEY_8);
+            }
+            SDL_RemovePath("ngfront-test-tmp/keymap.cfg");
+            SDL_RemovePath("ngfront-test-tmp");
+        }
+        ng_input_init(&in);
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

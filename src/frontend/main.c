@@ -63,6 +63,8 @@ static void usage(void)
             "  N-GAGE-QD-emu run [options] [dir|zip|aaruf]  boot; an optional folder, zip or AaruFormat\n"
             "                                  image becomes the MMC card\n"
             "  N-GAGE-QD-emu keys                  show the keyboard and gamepad layout\n"
+            "                                  (from keymap.cfg in the data directory;\n"
+            "                                  edit it in the launcher's Keymap window)\n"
             "  N-GAGE-QD-emu imei [IMEI]           show or set the virtual phone's IMEI (kept)\n"
             "  N-GAGE-QD-emu cid [CID]             show or set the memory card's CID, 32 hex digits (kept)\n\n"
             "run options:\n"
@@ -968,10 +970,13 @@ static int cmd_run(int argc, char **argv)
     u8 *flash, *image;
     NgMachine *m;
     NgCard card;
+    NgKeyMap keymap;
 
     memset(&opt, 0, sizeof opt);
     memset(&slot, 0, sizeof slot);
     memset(&card, 0, sizeof card);
+    ng_keymap_load(&keymap, ng_data_dir());
+    opt.keymap = &keymap;
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--debug-window")) {
             debug_window_open();
@@ -1185,7 +1190,9 @@ int main(int argc, char **argv)
         return cmd_run(argc - 2, argv + 2);
     }
     if (!strcmp(argv[1], "keys") && argc == 2) {
-        ng_input_print_layout();
+        NgKeyMap keymap;
+        ng_keymap_load(&keymap, ng_data_dir());
+        ng_input_print_layout(&keymap);
         return 0;
     }
     if (!strcmp(argv[1], "imei") && argc <= 3) {

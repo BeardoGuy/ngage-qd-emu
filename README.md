@@ -80,6 +80,7 @@ folder as `N-GAGE-QD-emu.exe` and run it to choose:
 - window scale (1x-4x)
 - debug window (opens a separate console window with the emulator log)
 - empty SIM holder (`--no-sim`, **No SIM card**)
+- keymap editor (**Keymap** opens a separate window for keyboard and gamepad bindings)
 - screen scaling filter: Nearest, Linear, Dot, Dot PSP Color, LCD grid or Grayscale
 - MMC card: none/empty slot, folder card, or AaruFormat `.aaruf` image
 - writable folder card (`--mmc-writable`)
@@ -113,8 +114,8 @@ RH-29 has no separate audio DSP, so no `ADSP.USB` image is needed; the
 installer ignores and removes a stale one. This project does not include
 firmware or games.
 
-By default the emulator keeps its data (`FLASH.BIN`, flash changes, IMEI/CID
-and the launcher config) in `data/` next to the executable, for example
+By default the emulator keeps its data (`FLASH.BIN`, flash changes, IMEI/CID,
+the launcher config and `keymap.cfg`) in `data/` next to the executable, for example
 `build/data/`. Use `--data-dir DIR` or the `NGAGE_DATA_DIR` environment
 variable to select another directory, so multiple development instances can
 run side by side with independent flash images and state.

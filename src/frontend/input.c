@@ -1,5 +1,8 @@
 /* N-GAGE-QD-emu: keyboard and gamepad input.
  *
+ * The default mapping (editable in the launcher's Keymap window and stored
+ * as keymap.cfg in the active data directory):
+ *
  * Keyboard (scancodes, so the layout is the same on any keyboard language):
  *   navigation     W A S D  and the arrow keys
  *   rocker press   Space, Enter, numpad Enter
@@ -24,133 +27,21 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct KeyMap
-{
-    SDL_Scancode sc;
-    NgKey key;
-} KeyMap;
-typedef struct PadMap
-{
-    SDL_GamepadButton b;
-    NgKey key;
-    const char *name;
-} PadMap;
-typedef struct AxisMap
-{
-    SDL_GamepadAxis axis;
-    int positive;
-    NgKey key;
-    const char *name;
-} AxisMap;
-
-static const KeyMap key_map[] = {
-    { SDL_SCANCODE_W, NG_KEY_UP },
-    { SDL_SCANCODE_UP, NG_KEY_UP },
-    { SDL_SCANCODE_S, NG_KEY_DOWN },
-    { SDL_SCANCODE_DOWN, NG_KEY_DOWN },
-    { SDL_SCANCODE_A, NG_KEY_LEFT },
-    { SDL_SCANCODE_LEFT, NG_KEY_LEFT },
-    { SDL_SCANCODE_D, NG_KEY_RIGHT },
-    { SDL_SCANCODE_RIGHT, NG_KEY_RIGHT },
-    { SDL_SCANCODE_SPACE, NG_KEY_SELECT },
-    { SDL_SCANCODE_RETURN, NG_KEY_SELECT },
-    { SDL_SCANCODE_KP_ENTER, NG_KEY_SELECT },
-
-    { SDL_SCANCODE_Q, NG_KEY_LSOFT },
-    { SDL_SCANCODE_F1, NG_KEY_LSOFT },
-    { SDL_SCANCODE_E, NG_KEY_RSOFT },
-    { SDL_SCANCODE_F2, NG_KEY_RSOFT },
-    { SDL_SCANCODE_F3, NG_KEY_SEND },
-    { SDL_SCANCODE_F4, NG_KEY_END },
-    { SDL_SCANCODE_ESCAPE, NG_KEY_END },
-    { SDL_SCANCODE_TAB, NG_KEY_MENU },
-    { SDL_SCANCODE_BACKSPACE, NG_KEY_CLEAR },
-    { SDL_SCANCODE_LSHIFT, NG_KEY_EDIT },
-    { SDL_SCANCODE_RSHIFT, NG_KEY_EDIT },
-    { SDL_SCANCODE_F12, NG_KEY_POWER },
-
-    /* Numpad, flipped vertically into the phone's order. */
-    { SDL_SCANCODE_KP_7, NG_KEY_1 },
-    { SDL_SCANCODE_KP_8, NG_KEY_2 },
-    { SDL_SCANCODE_KP_9, NG_KEY_3 },
-    { SDL_SCANCODE_KP_4, NG_KEY_4 },
-    { SDL_SCANCODE_KP_5, NG_KEY_5 },
-    { SDL_SCANCODE_KP_6, NG_KEY_6 },
-    { SDL_SCANCODE_KP_1, NG_KEY_7 },
-    { SDL_SCANCODE_KP_2, NG_KEY_8 },
-    { SDL_SCANCODE_KP_3, NG_KEY_9 },
-    { SDL_SCANCODE_KP_0, NG_KEY_0 },
-    { SDL_SCANCODE_KP_DIVIDE, NG_KEY_STAR },
-    { SDL_SCANCODE_KP_MULTIPLY, NG_KEY_HASH },
-
-    /* Number row, for keyboards without a numpad. */
-    { SDL_SCANCODE_1, NG_KEY_1 },
-    { SDL_SCANCODE_2, NG_KEY_2 },
-    { SDL_SCANCODE_3, NG_KEY_3 },
-    { SDL_SCANCODE_4, NG_KEY_4 },
-    { SDL_SCANCODE_5, NG_KEY_5 },
-    { SDL_SCANCODE_6, NG_KEY_6 },
-    { SDL_SCANCODE_7, NG_KEY_7 },
-    { SDL_SCANCODE_8, NG_KEY_8 },
-    { SDL_SCANCODE_9, NG_KEY_9 },
-    { SDL_SCANCODE_0, NG_KEY_0 },
-};
-
-static const PadMap pad_map[] = {
-    { SDL_GAMEPAD_BUTTON_DPAD_UP, NG_KEY_UP, "D-pad" },
-    { SDL_GAMEPAD_BUTTON_DPAD_DOWN, NG_KEY_DOWN, "D-pad" },
-    { SDL_GAMEPAD_BUTTON_DPAD_LEFT, NG_KEY_LEFT, "D-pad" },
-    { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, NG_KEY_RIGHT, "D-pad" },
-    { SDL_GAMEPAD_BUTTON_SOUTH, NG_KEY_5, "A / Cross" },
-    { SDL_GAMEPAD_BUTTON_EAST, NG_KEY_7, "B / Circle" },
-    { SDL_GAMEPAD_BUTTON_WEST, NG_KEY_SELECT, "X / Square" },
-    { SDL_GAMEPAD_BUTTON_NORTH, NG_KEY_0, "Y / Triangle" },
-    { SDL_GAMEPAD_BUTTON_LEFT_STICK, NG_KEY_SELECT, "left stick click" },
-    { SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, NG_KEY_LSOFT, "left shoulder" },
-    { SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, NG_KEY_RSOFT, "right shoulder" },
-    { SDL_GAMEPAD_BUTTON_START, NG_KEY_LSOFT, "Start" },
-    { SDL_GAMEPAD_BUTTON_BACK, NG_KEY_CLEAR, "Back / Select" },
-    { SDL_GAMEPAD_BUTTON_GUIDE, NG_KEY_MENU, "Guide / Home" },
-};
-
-/* At most 32 entries: one bit each in NgInputPad.analog. */
-static const AxisMap axis_map[] = {
-    { SDL_GAMEPAD_AXIS_LEFTY, 0, NG_KEY_UP, "left stick" },
-    { SDL_GAMEPAD_AXIS_LEFTY, 1, NG_KEY_DOWN, "left stick" },
-    { SDL_GAMEPAD_AXIS_LEFTX, 0, NG_KEY_LEFT, "left stick" },
-    { SDL_GAMEPAD_AXIS_LEFTX, 1, NG_KEY_RIGHT, "left stick" },
-    { SDL_GAMEPAD_AXIS_RIGHTY, 0, NG_KEY_2, "right stick up" },
-    { SDL_GAMEPAD_AXIS_RIGHTY, 1, NG_KEY_8, "right stick down" },
-    { SDL_GAMEPAD_AXIS_RIGHTX, 0, NG_KEY_4, "right stick left" },
-    { SDL_GAMEPAD_AXIS_RIGHTX, 1, NG_KEY_6, "right stick right" },
-    { SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1, NG_KEY_STAR, "left trigger" },
-    { SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1, NG_KEY_HASH, "right trigger" },
-};
-
-#define COUNT(a) (sizeof(a) / sizeof(a)[0])
 #define AXIS_ON  16384 /* 50% */
 #define AXIS_OFF 12288 /* 37.5% */
 
 NgKey ng_input_scancode_key(SDL_Scancode sc)
 {
-    size_t i;
-    for (i = 0; i < COUNT(key_map); i++) {
-        if (key_map[i].sc == sc) {
-            return key_map[i].key;
-        }
-    }
-    return NG_KEY_COUNT;
+    NgKeyMap map;
+    ng_keymap_defaults(&map);
+    return ng_keymap_find_key(&map, sc);
 }
 
 NgKey ng_input_button_key(SDL_GamepadButton b)
 {
-    size_t i;
-    for (i = 0; i < COUNT(pad_map); i++) {
-        if (pad_map[i].b == b) {
-            return pad_map[i].key;
-        }
-    }
-    return NG_KEY_COUNT;
+    NgKeyMap map;
+    ng_keymap_defaults(&map);
+    return ng_keymap_find_button(&map, b);
 }
 
 int ng_input_axis_on(Sint16 value, int positive, int was)
@@ -162,6 +53,14 @@ int ng_input_axis_on(Sint16 value, int positive, int was)
 void ng_input_init(NgInput *in)
 {
     memset(in, 0, sizeof *in);
+    ng_keymap_defaults(&in->map);
+}
+
+void ng_input_set_keymap(NgInput *in, const NgKeyMap *map)
+{
+    if (map) {
+        in->map = *map;
+    }
 }
 
 static void open_pad(NgInput *in, SDL_JoystickID id)
@@ -180,7 +79,7 @@ static void open_pad(NgInput *in, SDL_JoystickID id)
             }
             in->pads[i].pad = p;
             in->pads[i].id = id;
-            in->pads[i].analog = 0;
+            memset(in->pads[i].axis_on, 0, sizeof in->pads[i].axis_on);
             SDL_Log("gamepad connected: %s", SDL_GetGamepadName(p));
             return;
         }
@@ -238,11 +137,15 @@ void ng_input_event(NgInput *in, const SDL_Event *ev)
 u32 ng_input_keys(NgInput *in)
 {
     u32 keys = 0;
-    size_t i;
-    int p;
-    for (i = 0; i < COUNT(key_map); i++) {
-        if (in->held[key_map[i].sc]) {
-            keys |= NG_KEY_BIT(key_map[i].key);
+    int k, i, p;
+
+    for (k = 0; k < NG_KEY_COUNT; k++) {
+        for (i = 0; i < in->map.kbd_count[k]; i++) {
+            SDL_Scancode sc = in->map.kbd[k][i];
+            if ((unsigned)sc < SDL_SCANCODE_COUNT && in->held[sc]) {
+                keys |= NG_KEY_BIT(k);
+                break;
+            }
         }
     }
     for (p = 0; p < NG_INPUT_MAX_PADS; p++) {
@@ -250,59 +153,42 @@ u32 ng_input_keys(NgInput *in)
         if (!pad->pad) {
             continue;
         }
-        for (i = 0; i < COUNT(pad_map); i++) {
-            if (SDL_GetGamepadButton(pad->pad, pad_map[i].b)) {
-                keys |= NG_KEY_BIT(pad_map[i].key);
-            }
-        }
-        for (i = 0; i < COUNT(axis_map); i++) {
-            u32 bit = 1u << i;
-            int on = ng_input_axis_on(SDL_GetGamepadAxis(pad->pad, axis_map[i].axis),
-                                      axis_map[i].positive, (pad->analog & bit) != 0);
-            pad->analog = on ? pad->analog | bit : pad->analog & ~bit;
-            if (on) {
-                keys |= NG_KEY_BIT(axis_map[i].key);
+        for (k = 0; k < NG_KEY_COUNT; k++) {
+            for (i = 0; i < in->map.pad_count[k]; i++) {
+                const NgPadBind *b = &in->map.pad[k][i];
+                if (b->type == NG_PAD_BIND_BUTTON) {
+                    if (SDL_GetGamepadButton(pad->pad, (SDL_GamepadButton)b->code)) {
+                        keys |= NG_KEY_BIT(k);
+                    }
+                } else {
+                    SDL_GamepadAxis axis = (SDL_GamepadAxis)b->code;
+                    int pos = b->positive ? 1 : 0;
+                    int on;
+                    if ((unsigned)axis >= SDL_GAMEPAD_AXIS_COUNT) {
+                        continue;
+                    }
+                    on = ng_input_axis_on(SDL_GetGamepadAxis(pad->pad, axis),
+                                          pos, pad->axis_on[axis][pos]);
+                    pad->axis_on[axis][pos] = on ? 1 : 0;
+                    if (on) {
+                        keys |= NG_KEY_BIT(k);
+                    }
+                }
             }
         }
     }
     return keys;
 }
 
-static void print_key_row(NgKey k)
+static void print_key_row(const NgKeyMap *map, NgKey k)
 {
-    char kbd[160] = "", pad[160] = "";
-    size_t i;
-    for (i = 0; i < COUNT(key_map); i++) {
-        if (key_map[i].key != k) {
-            continue;
-        }
-        if (kbd[0]) {
-            SDL_strlcat(kbd, ", ", sizeof kbd);
-        }
-        SDL_strlcat(kbd, SDL_GetScancodeName(key_map[i].sc), sizeof kbd);
-    }
-    for (i = 0; i < COUNT(pad_map); i++) {
-        if (pad_map[i].key != k) {
-            continue;
-        }
-        if (pad[0]) {
-            SDL_strlcat(pad, ", ", sizeof pad);
-        }
-        SDL_strlcat(pad, pad_map[i].name, sizeof pad);
-    }
-    for (i = 0; i < COUNT(axis_map); i++) {
-        if (axis_map[i].key != k) {
-            continue;
-        }
-        if (pad[0]) {
-            SDL_strlcat(pad, ", ", sizeof pad);
-        }
-        SDL_strlcat(pad, axis_map[i].name, sizeof pad);
-    }
-    printf("  %-14s %-34s %s\n", ng_key_name(k), kbd, pad);
+    char kbd[240], pad[240];
+    ng_keymap_format_keys(map, k, kbd, sizeof kbd);
+    ng_keymap_format_pad(map, k, pad, sizeof pad);
+    printf("  %-14s %-46s %s\n", ng_key_name(k), kbd, pad);
 }
 
-void ng_input_print_layout(void)
+void ng_input_print_layout(const NgKeyMap *map)
 {
     static const NgKey order[] = {
         NG_KEY_UP, NG_KEY_DOWN, NG_KEY_LEFT, NG_KEY_RIGHT, NG_KEY_SELECT,
@@ -312,10 +198,12 @@ void ng_input_print_layout(void)
         NG_KEY_7, NG_KEY_8, NG_KEY_9, NG_KEY_STAR, NG_KEY_0, NG_KEY_HASH
     };
     size_t i;
-    printf("  %-14s %-34s %s\n", "N-Gage key", "keyboard", "gamepad");
-    for (i = 0; i < COUNT(order); i++) {
-        print_key_row(order[i]);
+    printf("  %-14s %-46s %s\n", "N-Gage key", "keyboard", "gamepad");
+    for (i = 0; i < sizeof order / sizeof order[0]; i++) {
+        print_key_row(map, order[i]);
     }
     printf("\n  Gamepad buttons go by position, so Xbox, PlayStation and Switch pads match.\n"
-           "  5 and 7 are the N-Gage's own game buttons.\n");
+           "  5 and 7 are the N-Gage's own game buttons.\n"
+           "  Bindings are saved in keymap.cfg in the data directory; edit them in the\n"
+           "  launcher's Keymap window.\n");
 }

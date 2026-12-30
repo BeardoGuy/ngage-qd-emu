@@ -103,8 +103,12 @@ on the time-setup screen confirmed that Left/Right move the field cursor,
 Down changes the field, digit keys edit it, Clear leaves the screen, and
 Select/softkey presses register. The existing frontend mapping (WASD/arrows,
 Space/Return/Enter = select, Q/E/F1/F2 = softkeys, F3/F4 send/end, Tab menu,
-Backspace C, Shift edit, F12 power, number row/numpad digits) remains
-accurate and `N-GAGE-QD-emu keys` prints it.
+Backspace C, Shift edit, F12 power, number row/numpad digits) remains the
+default and `N-GAGE-QD-emu keys` prints it. The launcher **Keymap** window
+opens a separate editor with columns for all N-Gage keys, keyboard bindings
+and gamepad buttons/stick directions; changes are saved to `keymap.cfg` in
+the active data directory and loaded by the emulator on the next run
+(`src/frontend/keymap.c`, `src/launcher/keymapper.c`).
 
 ### SIM UART timing and application launch (menu freeze fixed)
 
@@ -273,8 +277,9 @@ reaches its menu and an active race normally.
 
 * `src/frontend/datadir.c` defaults to `data/` next to the executable and
   supports `--data-dir DIR` or `NGAGE_DATA_DIR` for separate development
-  instances. The data directory holds `FLASH.BIN`, `FLASH-CHANGES.BIN` and
-  optional `IMEI.txt`/`CID.txt` (plus the launcher's `launcher.cfg`).
+  instances. The data directory holds `FLASH.BIN`, `FLASH-CHANGES.BIN`,
+  optional `IMEI.txt`/`CID.txt`, the launcher's `launcher.cfg` and the
+  keymapper's `keymap.cfg`.
 * `save_flash_changes()` originally used NEM-4's three-8-MiB-chip offset
   formula. On RH-29 that mapped image offsets `0x1000000..` (the second
   bank, where the C: format lives) to a nonexistent chip index or to the
@@ -435,7 +440,8 @@ tree were re-read. Full hardware facts are in `docs/HARDWARE.md`.
   `test_model.c` covering RH-29 ADSP gating, MMC slot power, hot swap,
   watchdog, power-key UEM interrupt latch and LCD panel status, plus the
   Zocus id).
-* `ngfront-tests`: 29 checks, 0 failures.
+* `ngfront-tests`: 40 checks, 0 failures (includes remapping and keymap.cfg
+  save/load tests).
 * Stock v4.10 headless boot with the formatted C: image reaches the system
   UI (harness and frontend screenshots clean); `N-GAGE-QD-emu info` reports the
   RH-29 hardware profile; `N-GAGE-QD-emu install <firmware-folder>` ignores/removes any stale `ADSP.USB`.

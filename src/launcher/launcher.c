@@ -4,6 +4,7 @@
 #include <SDL3/SDL_main.h>
 
 #include "datadir.h"
+#include "keymapper.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -26,6 +27,7 @@ enum
     CTRL_LCD_FIT,
     CTRL_DEBUG_WINDOW,
     CTRL_NO_SIM,
+    CTRL_KEYMAP,
     CTRL_FILTER_PREV,
     CTRL_FILTER_CYCLE,
     CTRL_FILTER_NEXT,
@@ -494,6 +496,7 @@ static int build_layout(UiRect *rects)
     ADD_RECT(CTRL_LCD_FIT, 20, 134, 456, 24);
     ADD_RECT(CTRL_DEBUG_WINDOW, 276, 156, 244, 32);
     ADD_RECT(CTRL_NO_SIM, 276, 80, 244, 28);
+    ADD_RECT(CTRL_KEYMAP, 390, 10, 138, 28);
     ADD_RECT(CTRL_FILTER_PREV, 126, 189, 26, 26);
     ADD_RECT(CTRL_FILTER_CYCLE, 158, 188, 244, 28);
     ADD_RECT(CTRL_FILTER_NEXT, 408, 189, 26, 26);
@@ -558,6 +561,14 @@ static void draw_launcher(SDL_Renderer *ren, const Launcher *l, const UiRect *re
         SDL_strlcpy(subtitle, "Nokia N-Gage QD (RH-29) emulator launcher", sizeof subtitle);
     }
     draw_text(ren, 16, 34, 1, subtitle);
+
+    /* Keymapper button in the header */
+    fill_rect(ren, 390, 10, 138, 28, hover == CTRL_KEYMAP ? 37 : 45,
+              hover == CTRL_KEYMAP ? 99 : 50, hover == CTRL_KEYMAP ? 235 : 60);
+    frame_rect(ren, 390, 10, 138, 28, hover == CTRL_KEYMAP ? 147 : 86,
+               hover == CTRL_KEYMAP ? 197 : 96, hover == CTRL_KEYMAP ? 253 : 112);
+    SDL_SetRenderDrawColor(ren, 241, 245, 249, 255);
+    draw_text(ren, 411, 16, 2, "Keymap");
 
     /* Display panel */
     fill_rect(ren, 10, 50, 520, 180, 70, 79, 94);
@@ -929,6 +940,7 @@ int main(int argc, char **argv)
     SDL_Renderer *ren = NULL;
     Launcher l;
     UiRect rects[CTRL_COUNT];
+    NgKeymapper *km = NULL;
     int nrects, running = 1;
     int launch_now = 0;
 
@@ -937,7 +949,7 @@ int main(int argc, char **argv)
     l.card_mode = CARD_NONE;
     l.hover = -1;
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -967,7 +979,22 @@ int main(int argc, char **argv)
     while (running && !launch_now) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && km &&
+                ev.window.windowID == ng_keymapper_window_id(km)) {
+                ng_keymapper_close(km);
+                km = NULL;
+                continue;
+            }
+            if (km && ng_keymapper_handle_event(km, &ev)) {
+                if (ng_keymapper_wants_close(km)) {
+                    ng_keymapper_close(km);
+                    km = NULL;
+                }
+                continue;
+            }
             if (ev.type == SDL_EVENT_QUIT) {
+                running = 0;
+            } else if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
                 running = 0;
             } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
@@ -1011,6 +1038,16 @@ int main(int argc, char **argv)
                         case CTRL_NO_SIM:
                             l.no_sim = !l.no_sim;
                             clear_error(&l);
+                            break;
+                        case CTRL_KEYMAP:
+                            if (!km) {
+                                km = ng_keymapper_open(ng_data_dir());
+                                if (km) {
+                                    clear_error(&l);
+                                } else {
+                                    set_error(&l, "Could not open Keymap window: %s", SDL_GetError(), NULL);
+                                }
+                            }
                             break;
                         case CTRL_FILTER_PREV:
                             l.filter = (l.filter + FILTER_COUNT - 1) % FILTER_COUNT;
@@ -1115,10 +1152,16 @@ int main(int argc, char **argv)
         if (running && !launch_now) {
             draw_launcher(ren, &l, rects, nrects);
             SDL_RenderPresent(ren);
+            if (km) {
+                ng_keymapper_render(km);
+            }
             SDL_Delay(16);
         }
     }
 
+    if (km) {
+        ng_keymapper_close(km);
+    }
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();

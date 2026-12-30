@@ -67,7 +67,8 @@ src/core/        emulation core: portable C99, no SDL, no OS headers
 src/frontend/    command line and SDL3 host (window, input, pacing)
   main.c         CLI: install/info/run/keys/imei/cid/adsp
   sdl_host.c     window renderer, LCD-only/fit modes, dark F9 card dialog
-  input.c        keyboard/gamepad mapping
+  input.c        keyboard/gamepad event and key state handling
+  keymap.c/.h    default and keymap.cfg keyboard/gamepad bindings
   card.c/.h      folder/zip/FAT16 card image and AaruFormat loading
   cardslot.c/.h  runtime MMC slot, hot attach, CID/ECP preparation, saveback
   fatimg.c/.h    FAT16 image writer/reader
@@ -75,6 +76,9 @@ src/frontend/    command line and SDL3 host (window, input, pacing)
   aaruimg.c/.h   AaruFormat image loader (libaaruformat)
   ecp.c/.h       ECP card token recovery
   frame_png.h    640x480 bezel image
+src/launcher/    GUI launcher and separate Keymap window
+  launcher.c     launcher window, options, ROM install and emulator launch
+  keymapper.c/.h Keymap window: cell capture, reset, clear and saving
 tests/           CPU/MMU conformance and core/model tests
 assets/frame.png 640x480 device bezel; magenta area is the LCD
 tools/           optional generation scripts and SDL-free `rh29_boot.c` harness
@@ -147,7 +151,7 @@ preserve results, data and cycles:
 
 The frontend keeps its data in `data/` next to the executable by default
 (`src/frontend/datadir.c`), with `FLASH.BIN`, `FLASH-CHANGES.BIN`,
-`IMEI.txt`, `CID.txt` and `launcher.cfg` in that directory. The global
+`IMEI.txt`, `CID.txt`, `launcher.cfg` and `keymap.cfg` in that directory. The global
 `--data-dir DIR` option or `NGAGE_DATA_DIR` environment variable selects a
 different directory, so multiple development instances can run at the same
 time with separate flash images and state. Flash changes are saved as
@@ -159,4 +163,4 @@ changed 64 KiB blocks mapped correctly onto the two RH-29 flash banks.
   controller, Nokia firmware decoding, flash programming/erase, SIM, C55x/
   C5509, tone, simulated cell and RH-29 model tests (ADSP gating, MMC slot
   power/hot swap, watchdog, power-key latch, LCD panel status, Zocus ID).
-- `ngfront-tests`: keyboard and gamepad mapping.
+- `ngfront-tests`: keyboard and gamepad mapping, remapping and `keymap.cfg` save/load.

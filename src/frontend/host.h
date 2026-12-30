@@ -4,6 +4,7 @@
 
 #include "cardslot.h"
 #include "filter.h"
+#include "keymap.h"
 #include "machine.h"
 
 #define NG_HOST_CARD_TOGGLES 16
@@ -31,6 +32,8 @@ typedef struct NgHostOptions
     int press_key[NG_HOST_PRESSES];
     /* The card slot, for F9 hot swap and runtime card attachment. */
     NgCardSlot *card_slot;
+    /* Keyboard/gamepad mapping (NULL uses the built-in defaults). */
+    const NgKeyMap *keymap;
 } NgHostOptions;
 
 /* Returns the process exit code. */
