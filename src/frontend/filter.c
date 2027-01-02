@@ -94,6 +94,7 @@ static float g_exp_lut[LUT_N + 1];
 static float g_tgamma_lut[LUT_N + 1];
 static float g_dgamma_lut[LUT_N + 1];
 static DotColor g_colors[4096];
+static DotColor g_colors565[65536];
 static int g_tables_ready;
 
 static void init_tables(void)
@@ -118,7 +119,22 @@ static void init_tables(void)
         g_colors[i].b = b;
         g_colors[i].bloom = 1.0f + DOT_SHINE - 2.0f * DOT_SHINE * bright;
     }
+    for (i = 0; i < 65536; i++) {
+        float r = (float)((i >> 11) & 0x1F) * (1.0f / 31.0f);
+        float g = (float)((i >> 5) & 0x3F) * (1.0f / 63.0f);
+        float b = (float)(i & 0x1F) * (1.0f / 31.0f);
+        float bright = 0.30f * r + 0.59f * g + 0.11f * b;
+        g_colors565[i].r = r;
+        g_colors565[i].g = g;
+        g_colors565[i].b = b;
+        g_colors565[i].bloom = 1.0f + DOT_SHINE - 2.0f * DOT_SHINE * bright;
+    }
     g_tables_ready = 1;
+}
+
+static inline const DotColor *pixel_color(const DotColor *pal, int rgb565, uint16_t p)
+{
+    return &pal[rgb565 ? (int)p : (int)(p & 0x0FFFu)];
 }
 
 void ng_filter_init(void)
@@ -219,11 +235,12 @@ static void write_pixel(uint8_t *dst, float r, float g, float b, int psp_color)
 }
 
 static void apply_dot_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, int scale,
-                           int row0, int row1, int psp_color)
+                           int row0, int row1, int psp_color, int rgb565)
 {
     float bdist[DOT_MAX_SCALE * DOT_MAX_SCALE * 9];
     static const float offsets[3] = { -0.5f, 0.5f, 1.5f };
     const float center_extra = (1.0f - DOT_BLEND) * 1.2f;
+    const DotColor *pal = rgb565 ? g_colors565 : g_colors;
     int ky, kx, oy, ox, iy, ix, t;
 
     init_tables();
@@ -260,15 +277,15 @@ static void apply_dot_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, in
         for (ix = 0; ix < sw; ix++) {
             int xm = ix > 0 ? ix - 1 : 0;
             int xp = ix + 1 < sw ? ix + 1 : sw - 1;
-            const DotColor *c0 = &g_colors[rowm[xm] & 0xFFF];
-            const DotColor *c1 = &g_colors[rowm[ix] & 0xFFF];
-            const DotColor *c2 = &g_colors[rowm[xp] & 0xFFF];
-            const DotColor *c3 = &g_colors[row0[xm] & 0xFFF];
-            const DotColor *c4 = &g_colors[row0[ix] & 0xFFF];
-            const DotColor *c5 = &g_colors[row0[xp] & 0xFFF];
-            const DotColor *c6 = &g_colors[rowp[xm] & 0xFFF];
-            const DotColor *c7 = &g_colors[rowp[ix] & 0xFFF];
-            const DotColor *c8 = &g_colors[rowp[xp] & 0xFFF];
+            const DotColor *c0 = pixel_color(pal, rgb565, rowm[xm]);
+            const DotColor *c1 = pixel_color(pal, rgb565, rowm[ix]);
+            const DotColor *c2 = pixel_color(pal, rgb565, rowm[xp]);
+            const DotColor *c3 = pixel_color(pal, rgb565, row0[xm]);
+            const DotColor *c4 = pixel_color(pal, rgb565, row0[ix]);
+            const DotColor *c5 = pixel_color(pal, rgb565, row0[xp]);
+            const DotColor *c6 = pixel_color(pal, rgb565, rowp[xm]);
+            const DotColor *c7 = pixel_color(pal, rgb565, rowp[ix]);
+            const DotColor *c8 = pixel_color(pal, rgb565, rowp[xp]);
             for (ky = 0; ky < scale; ky++) {
                 uint8_t *outrow = dst + (((size_t)(iy * scale + ky) * (size_t)sw * (size_t)scale) +
                                          (size_t)ix * (size_t)scale) * 4;
@@ -306,8 +323,9 @@ static void apply_dot_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, in
 }
 
 static void apply_lcd_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, int scale,
-                           int row0, int row1)
+                           int row0, int row1, int rgb565)
 {
+    const DotColor *pal = rgb565 ? g_colors565 : g_colors;
     int y, x;
     for (y = row0 * scale; y < row1 * scale; y++) {
         float sy = ((float)y + 0.5f) / (float)scale;
@@ -342,7 +360,7 @@ static void apply_lcd_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, in
             yy = (dx > dy ? dx : dy) * 2.0f; /* 0 at pixel centre, 1 at border */
             yy2 = yy * yy;
             w = 1.0f - 0.35f * yy2;
-            c = &g_colors[row[ix] & 0xFFF];
+            c = pixel_color(pal, rgb565, row[ix]);
             write_pixel(dst + ((size_t)y * (size_t)sw * (size_t)scale + (size_t)x) * 4,
                         c->r * w, c->g * w, c->b * w, 0);
         }
@@ -350,14 +368,15 @@ static void apply_lcd_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, in
 }
 
 static void apply_grayscale_rows(const uint16_t *src, int sw, int sh, uint8_t *dst, int scale,
-                                 int row0, int row1)
+                                 int row0, int row1, int rgb565)
 {
+    const DotColor *pal = rgb565 ? g_colors565 : g_colors;
     int y, x;
     for (y = row0 * scale; y < row1 * scale; y++) {
         int iy = y / scale;
         const uint16_t *row = src + iy * sw;
         for (x = 0; x < sw * scale; x++) {
-            const DotColor *c = &g_colors[row[x / scale] & 0xFFF];
+            const DotColor *c = pixel_color(pal, rgb565, row[x / scale]);
             float luma = 0.299f * c->r + 0.587f * c->g + 0.114f * c->b;
             uint8_t *o = dst + ((size_t)y * (size_t)sw * (size_t)scale + (size_t)x) * 4;
             uint8_t g = to_u8(luma);
@@ -369,8 +388,8 @@ static void apply_grayscale_rows(const uint16_t *src, int sw, int sh, uint8_t *d
     }
 }
 
-void ng_filter_apply_rows(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
-                          uint8_t *dst, int scale, int row0, int row1)
+void ng_filter_apply_rows_fmt(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
+                              uint8_t *dst, int scale, int row0, int row1, int rgb565)
 {
     if (!src || !dst || src_w <= 0 || src_h <= 0) {
         return;
@@ -390,24 +409,30 @@ void ng_filter_apply_rows(NgScreenFilter filter, const uint16_t *src, int src_w,
     init_tables();
     switch (filter) {
     case NG_FILTER_DOT:
-        apply_dot_rows(src, src_w, src_h, dst, scale, row0, row1, 0);
+        apply_dot_rows(src, src_w, src_h, dst, scale, row0, row1, 0, rgb565);
         break;
     case NG_FILTER_DOT_PSP_COLOR:
-        apply_dot_rows(src, src_w, src_h, dst, scale, row0, row1, 1);
+        apply_dot_rows(src, src_w, src_h, dst, scale, row0, row1, 1, rgb565);
         break;
     case NG_FILTER_LCD:
-        apply_lcd_rows(src, src_w, src_h, dst, scale, row0, row1);
+        apply_lcd_rows(src, src_w, src_h, dst, scale, row0, row1, rgb565);
         break;
     case NG_FILTER_GRAYSCALE:
-        apply_grayscale_rows(src, src_w, src_h, dst, scale, row0, row1);
+        apply_grayscale_rows(src, src_w, src_h, dst, scale, row0, row1, rgb565);
         break;
     default:
         break;
     }
 }
 
+void ng_filter_apply_rows(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
+                          uint8_t *dst, int scale, int row0, int row1)
+{
+    ng_filter_apply_rows_fmt(filter, src, src_w, src_h, dst, scale, row0, row1, 0);
+}
+
 void ng_filter_apply(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
                      uint8_t *dst, int scale)
 {
-    ng_filter_apply_rows(filter, src, src_w, src_h, dst, scale, 0, src_h);
+    ng_filter_apply_rows_fmt(filter, src, src_w, src_h, dst, scale, 0, src_h, 0);
 }

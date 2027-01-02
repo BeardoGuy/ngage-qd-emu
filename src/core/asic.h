@@ -69,8 +69,8 @@
 
 typedef struct NgTimer
 {
-    u32 mode, served, prescaler, counter, reload;
-    u64 frac; /* clock-tick remainder, in tick*cpu_hz units */
+    u32 mode, served, prescaler, counter, reload, pre_left;
+    u64 frac; /* CPU-cycle remainder before the timer's input tick */
 } NgTimer;
 
 typedef struct NgAsic
@@ -88,7 +88,7 @@ typedef struct NgAsic
     u32 source[NG_INTC_BANKS];
     u32 level[NG_INTC_BANKS]; /* sources held by interrupt groups, see asic.c */
     NgTimer timer[NG_TIMERS];
-    u32 clock[2];                   /* 0x120014 / 0x120018 */
+    u32 clock;                      /* 0x120014/+18 clock control pair */
     u32 clk_ctrl;                   /* 0x120004 */
     u32 clk_ack;                    /* 0x120020, see asic.c */
     char dbg_line[NG_DBGPORT_LINE]; /* debug-port message being built */
@@ -98,24 +98,31 @@ typedef struct NgAsic
     u32 clk_34, clk_38;       /* 0x120034 / 0x120038 */
     u32 dpll[NG_DPLLS];       /* 0x148000, 0x149000, 0x14A000 */
     u32 cpu_hz;               /* CPU clock the DPLL gives */
+    u64 dpll_lock_at;         /* cycle the CPU DPLL locks; 0: none pending */
+    u32 dpll_hz;              /* its frequency once locked */
     u32 plain[NG_PLAIN_REGS]; /* storage registers, see asic.c */
     /* Display interface at 0x121200, see asic.c. */
     u32 lcd_cfg, lcd_ctrl, lcd_data;
     u64 lcd_words;                      /* data words sent, for the log */
-    u16 *lcd_fb;                        /* the panel's picture (XRGB4444), set by the machine */
+    u16 *lcd_fb;                        /* panel picture (XRGB4444 or RGB565) */
     u32 lcd_pixels;                     /* pixels in lcd_fb */
+    int lcd_bits;                       /* 12 or 16 per model */
     u16 lcd_x0, lcd_x1, lcd_y0, lcd_y1; /* the panel's write window, inclusive */
     u16 lcd_x, lcd_y;                   /* next pixel the panel writes */
-    u8 lcd_param;                       /* parameter words since the command */
+    u8 lcd_param;                       /* parameter bytes since the command */
     u8 lcd_cmd;                         /* last panel command */
-    u8 lcd_rh29;                        /* RH-29 0x928-mode command framing seen */
-    u8 lcd_win_n;                       /* RH-29 window parameter words taken */
+    u8 lcd_rh29;                        /* RH-29 DCS command framing seen */
+    u8 lcd_args[8];                     /* DCS parameter bytes */
+    u8 lcd_madctl;                      /* DCS 0x36 scan directions */
+    u8 lcd_colmod;                      /* DCS 0x3A pixel format (3 or 5) */
+    u32 lcd_state;                      /* DCS power/display state */
     u8 lcd_read_idx;                    /* RH-29 panel read-back byte index */
-    u32 lcd_win[2];                     /* RH-29 column/page window words */
     /* DMA controller at 0x120060 and 0x120300, see asic.c. */
     u32 dma_cfg; /* 0x120060: 4 bits per channel */
     u32 dma_reg[NG_DMA_CHANNELS][NG_DMA_REGS];
     u64 dma_done_at[NG_DMA_CHANNELS];  /* cycle a running transfer ends; 0: idle */
+    u64 dma_group_at[NG_DMA_CHANNELS]; /* when the next group runs */
+    u32 dma_group_cyc[NG_DMA_CHANNELS];/* CPU cycles one group takes */
     u8 dma_card_wait[NG_DMA_CHANNELS]; /* waits for the card's data port */
     /* Serial bus to the companion chips at 0x150420, see asic.c. */
     u16 sbus_len, sbus_cmd, sbus_data, sbus_data_hi;

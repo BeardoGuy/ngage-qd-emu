@@ -42,6 +42,22 @@ u32 cp15_mva(const ArmCpu *c, u32 va)
 
 /* ---- TLB ---- */
 
+/* [DEV] Which entry the next miss replaces (tlb_victim_now): a flush sets
+ * the victim to the base, a lockdown write sets it as written, and each
+ * miss moves it on by one.  Once a miss has taken entry 63, the victim
+ * counts CPU cycles from the base to 63 and round again until the next
+ * flush or lockdown write. */
+#define TLB_COUNT_LEAD 2u
+
+static inline u64 tlb_now(const ArmCpu *c) { return c->cycles + (u64)c->insn_cycles; }
+
+static void tlb_set_victim(ArmTlb *t, u32 victim)
+{
+    t->lockdown = (t->lockdown & ~(63u << 20)) | (victim << 20);
+    t->counting = 0;
+    t->count_from = 0;
+}
+
 static void tlb_invalidate_all(ArmTlb *t)
 {
     int i;
@@ -50,6 +66,7 @@ static void tlb_invalidate_all(ArmTlb *t)
             t->e[i].valid = 0;
         }
     }
+    tlb_set_victim(t, t->lockdown >> 26);
 }
 
 static void tlb_invalidate_mva(ArmTlb *t, u32 mva)
@@ -81,17 +98,35 @@ static ArmTlbEntry *tlb_lookup(ArmTlb *t, u32 mva)
     return NULL;
 }
 
-static ArmTlbEntry *tlb_victim(ArmTlb *t)
+static u32 tlb_victim_now(const ArmCpu *c, const ArmTlb *t)
 {
     u32 base = (t->lockdown >> 26) & 63u;
-    u32 victim = (t->lockdown >> 20) & 63u;
-    ArmTlbEntry *e = &t->e[victim];
-    victim++;
-    if (victim >= ARM_TLB_ENTRIES) {
-        victim = base;
+    if (!t->counting) {
+        return (t->lockdown >> 20) & 63u;
     }
-    t->lockdown = (t->lockdown & ~(63u << 20)) | (victim << 20);
-    return e;
+    return base + (u32)((tlb_now(c) - t->count_from) % (ARM_TLB_ENTRIES - base));
+}
+
+static ArmTlbEntry *tlb_victim(ArmCpu *c, ArmTlb *t)
+{
+    u32 victim = tlb_victim_now(c, t);
+    if (!t->counting) {
+        if (victim < ARM_TLB_ENTRIES - 1u) {
+            tlb_set_victim(t, victim + 1u);
+        } else {
+            t->counting = 1;
+            t->count_from = tlb_now(c) - TLB_COUNT_LEAD;
+        }
+    }
+    return &t->e[victim];
+}
+
+static u32 tlb_lockdown_read(ArmCpu *c, const ArmTlb *t)
+{
+    if (t->counting) {
+        c->bus->effects++; /* the value depends on the time: no idle loop */
+    }
+    return (t->lockdown & ~(63u << 20)) | (tlb_victim_now(c, t) << 20);
 }
 
 /* ---- translation ---- */
@@ -169,6 +204,7 @@ static u32 walk(ArmCpu *c, u32 mva, ArmTlbEntry *e)
         break;
     }
     l2 = walk_read(c, l2addr, &ok);
+    c->insn_cycles += T_WALK_PAGE;
     if (!ok) {
         return 0xE | (dom << 4); /* external abort on 2nd-level walk */
     }
@@ -232,7 +268,7 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
         /* An entry is replaced: the fast paths forget the pages that the
          * old one or the new one covers (arm920t.c). Only those entries
          * are dropped, not the whole fast-page cache. */
-        e = tlb_victim(tlb);
+        e = tlb_victim(c, tlb);
         if (e->valid) {
             arm_fast_drop(c, access == 2, e->mva, e->mask);
         }
@@ -259,6 +295,15 @@ u32 cp15_translate(ArmCpu *c, u32 va, int access, int user, u32 *pa, u8 *cb)
     *pa = e->pa | (mva & ~e->mask);
     *cb = e->cb;
     return 0;
+}
+
+u32 cp15_itlb_mask(ArmCpu *c, u32 va)
+{
+    const ArmTlbEntry *e = (c->cp15.control & CR_M) ? tlb_lookup(&c->cp15.itlb, cp15_mva(c, va)) : NULL;
+    if (!e) {
+        return 0;
+    }
+    return !e->sub_shift || (e->ap[0] == e->ap[1] && e->ap[0] == e->ap[2] && e->ap[0] == e->ap[3]) ? e->mask : ~0x3FFu;
 }
 
 /* ---- register access ---- */
@@ -292,7 +337,7 @@ int cp15_mrc(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 *out)
         *out = (opc2 == 1) ? p->icache_lock : p->dcache_lock;
         return 1;
     case 10:
-        *out = (opc2 == 1) ? p->itlb.lockdown : p->dtlb.lockdown;
+        *out = tlb_lockdown_read(c, (opc2 == 1) ? &p->itlb : &p->dtlb);
         return 1;
     case 13:
         *out = p->fcse_pid;
@@ -414,12 +459,12 @@ int cp15_mcr(ArmCpu *c, int opc1, int crn, int crm, int opc2, u32 v)
         }
         return 1;
     case 10:
-        if (opc2 == 1) {
-            p->itlb.lockdown = v & 0xFFF00001u;
-        } else {
-            p->dtlb.lockdown = v & 0xFFF00001u;
-        }
+    {
+        ArmTlb *t = (opc2 == 1) ? &p->itlb : &p->dtlb;
+        t->lockdown = v & 0xFFF00001u;
+        tlb_set_victim(t, (v >> 20) & 63u);
         return 1;
+    }
     case 13:
         if ((v & 0xFE000000u) != p->fcse_pid) {
             ng_bus_changed(c->bus);

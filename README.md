@@ -20,9 +20,9 @@ Tested with *Asphalt Urban GT* and *Asphalt 2* from a folder card.
 
 | Part | Status |
 | --- | --- |
-| ARM9 processor (ARM, Thumb, MMU) | Done; instruction timing, caches, write buffer and memory timing modelled |
+| ARM9 processor (ARM, Thumb, MMU) | Done; instruction timing, caches holding line contents, write buffer and memory timing modelled; x86-64/AArch64 JIT by default (`--interpreter` selects the portable interpreter) |
 | Firmware | Retail v3.15, v4.00, v4.10, v4.60 and v5.00 and the d2.35 prototype; see [firmware compatibility](docs/COMPATIBILITY.md) |
-| RH-29 ASIC, timers and interrupts | Done; LCD, keypad, MMC, audio and UEM paths modelled |
+| RH-29 ASIC, timers and interrupts | Done; per-model QD clock/flash/DMA/display/ADC values, LCD, keypad, MMC, audio and UEM paths modelled |
 | Screen | Works; RH-29 panel ID and 2A/2B/2C window protocol |
 | Keypad | Works; QD layout 3 D/E matrix |
 | Memory card (MMC) | Works; folder, zip and AaruFormat cards, ECP tokens, hot swap |
@@ -145,11 +145,21 @@ N-GAGE-QD-emu run --lcd-fit             # LCD only, stretched/letterboxed to fil
 N-GAGE-QD-emu run --lcd-only --scale 3 --filter dotpsp_color_mobile
 N-GAGE-QD-emu run --no-sim               # boot with an empty SIM holder
 N-GAGE-QD-emu run --sync-time            # set phone date/time from the host PC
+N-GAGE-QD-emu run --interpreter          # use the portable interpreter instead of the JIT
 ```
 
 In a windowed run, `F9` ejects a present MMC card; when the slot is empty it
 opens a dark-themed dialog to attach an AaruFormat image (`.aaruf`) or a
 folder card (up to 1 GB).
+
+### CPU engine
+
+On x86-64 and AArch64 the emulator runs guest ARM/Thumb code through a JIT
+by default. The JIT uses the same cache, TLB and cycle accounting as the
+portable interpreter and is verified cycle-for-cycle against it by the test
+suite. Use `--interpreter` to force the table-driven interpreter. The
+emulator's data directory, firmware installation and memory-card options are
+the same for both engines.
 
 ### Host time sync
 
@@ -177,14 +187,7 @@ sound, scripted input and troubleshooting.
 - [Known issues](docs/KNOWN-ISSUES.md)
 - [RH-29 port and technical notes](docs/RH29_EMU_NOTES.md)
 
-## Credits
-
-- **Michael Fitzmayer** for his ngage-emu https://github.com/ngagesdk/ngage-emu/ ,this project started as a fork of his repo when it didn't used to support the RH-29 N-Gage QD and was only meant for NEM-4. He did all the initial groundwork and was very open to feedback. Thanks man.
-- **RazvanG** did the firmware research and reverse engineering with me for a long time; this project also includes his research into how the ECP, the copy protection of some N-Gage games, works. The emulator's support for ECP-protected games is built on this work. Also, the time sync function with PC also comes from his research. Thanks a lot for keeping the N-Gage Community alive!
-
 ## License
 
 Copyright 2026 BeardoGuy. Released under the MIT license. See
 [LICENSE.md](LICENSE.md).
-
-[![Co-created with AI](https://madebyhuman.iamjarl.com/badges/co-created-white.svg)](https://madebyhuman.iamjarl.com)

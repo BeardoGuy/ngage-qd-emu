@@ -36,5 +36,6 @@ void test_c5509(void);
 void test_tone(void);
 void test_cell(void);
 void test_model(void);
+void test_jit(void);
 
 #endif

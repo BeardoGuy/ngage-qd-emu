@@ -15,9 +15,10 @@ available.
 
 ## Sensor, charger and power modelling are fixed values
 
-- Zocus/current-sensor registers return fixed values (`0x0442` ID,
-  measured-style register constants) rather than real current readings.
-- Battery voltage/BSI ADC channels are fixed normal-battery values.
+- Zocus/current-sensor registers return fixed model values (`0x0461` ID and
+  QD constants, versus NEM-4 `0x0442`) rather than real current readings.
+- Battery voltage/BSI ADC channels come from the fixed per-model 14-channel
+  table (RH-29 BSI 451, BL-6C 1070 mAh entry), not a charging/battery curve.
 - Charging state, charger detection, battery curve, backlight and vibration
   are not modelled.
 - The UEM 32-second watchdog, power-key latch and software power-off/restart
@@ -45,19 +46,22 @@ command and `ADSP.USB` files are ignored.
 
 ## Timing calibration still needs RH-29 hardware measurements
 
-- The instruction timing in `timing.h` marks several values `[CAL]`
-  (multiply, LDM/STM, MRS/MSR, MRC/MCR and some pipeline cases). They follow
-  the ARM9TDMI manual and upstream calibration and would be improved by
-  measurements on a real RH-29.
+- `timing.h` now carries the measured upstream `[DEV]` values (MUL/MULL,
+  LDM/STM, MRS/MSR, MRC/MCR, branch/refill) alongside `[TRM]` values. They
+  were measured on an N-Gage (NEM-4) and give excellent RH-29 lockstep
+  results, but direct measurements on a physical RH-29 would still be
+  useful.
 - Cache, write-buffer, SDRAM, flash and peripheral-bus wait states are
-  ported from upstream N-Gage device calibration `[DEV]`; peripheral writes
-  other than on-chip RAM are `[HYP]` two ticks shorter than reads.
-- Cache tags are timing-only: the emulator does not keep stale cache data,
-  so self-modifying code takes effect immediately and cache lockdown is not
-  modelled.
-- Some peripheral registers use documented stand-ins: the C: first-boot
-  HelperDrv result `0x69`, RH-29 power-key hold `5 s`, panel ID/window
-  behavior, DMA completion timing and mask-ROM/reset details.
+  ported from the upstream calibration; QD flash fills (43 D / 64 I), QD
+  uncached flash (27/24 cycles), the /3 bus divider and DMA timings are in
+  `model.c`. Peripheral writes other than on-chip RAM remain a small `[HYP]`
+  approximation.
+- The I- and D-caches hold their line contents and model write-back, clean,
+  invalidate, DMA coherency and the two-instruction SMC prefetch window.
+  Cache lockdown is still not modelled, and replacement is round-robin per
+  set while real replacement is not fully characterised.
+- Some peripherals use documented stand-ins: DMA completion details,
+  Zocus/ADC fixed tables, LRB-4 HCI replies and mask-ROM/reset details.
 
 ## Memory card / hot-swap caveats
 
@@ -75,12 +79,14 @@ command and `ADSP.USB` files are ignored.
 
 ## Firmware and display
 
-- Firmware files are not included. v4.10 (`RH2941.0C1 + RH2941.026`) and
-  v4.60 (`RH2946.0C1 + RH2946.0S5`) are supported; a raw `SYM.ROM` dump
-  fills only the first chip and is a diagnostic fallback.
-- Display window decoding, panel ID response and status response are
-  modelled sufficiently for clean UI rendering, but exact timings of all
-  LCD controller commands are not exhaustively verified.
+- Firmware files are not included. Retail v3.15, v4.00, v4.10, v4.60,
+  v5.00 and the d2.35 prototype are supported; see `COMPATIBILITY.md`.
+- The QD display uses the RGB565 panel ID `0x29` and the generic DCS
+  window/scan/pixel-format commands; status is stable `0x00020400`. Exact
+  timings of all LCD controller commands are not exhaustively verified.
+- A fresh install formats C: natively from the PMM first-boot record. With
+  the real 0.7 s Samsung sector-erase timing, the first format takes about
+  10-20 billion emulated cycles (roughly 2-3 minutes of phone time).
 
 ## Not included by design
 

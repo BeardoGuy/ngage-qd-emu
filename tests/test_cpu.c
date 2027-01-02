@@ -44,7 +44,7 @@ static void memory(void)
     CHECK_EQ("stmdb writeback", REG(10), 0x1FF4);
     CHECK_EQ("ldmia r4", REG(4), 1);
     CHECK_EQ("ldmia r6", REG(6), 3);
-    CHECK_EQ("stm base not first stores new base", REG(12), 0x1FFC);
+    CHECK_EQ("stm base not first stores the old base", REG(12), 0x1FF4);
 }
 
 static void modes(void)

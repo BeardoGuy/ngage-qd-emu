@@ -127,5 +127,82 @@ void test_model(void)
      * read of index 0x80 (serial bus device 4, register 0x80). */
     ng_bus_write(&bus, 0x0C150422u, 0x0180u, 2, NULL);
     v = ng_bus_read(&bus, 0x0C150426u, 2, NULL);
-    CHECK_EQ("zocus chip id 0x0442 low", v & 0xFFu, 0x42u);
+    CHECK_EQ("rh29 zocus chip id 0x0461 low", v & 0xFFu, 0x61u);
+    setup(&a, &bus, &cpu, 0);
+    ng_bus_write(&bus, 0x0C150420u, 0x000Fu, 2, NULL);
+    ng_bus_write(&bus, 0x0C150422u, 0x0180u, 2, NULL);
+    v = ng_bus_read(&bus, 0x0C150426u, 2, NULL);
+    CHECK_EQ("nem4 zocus chip id 0x0442 low", v & 0xFFu, 0x42u);
+
+    /* QD model facts: chip rev, clock divider pair, Zocus, GENIO, pins,
+     * memory controller status words and ADC table. */
+    setup(&a, &bus, &cpu, 1);
+    CHECK_EQ("rh29 chip revision 0x1081", ng_bus_read(&bus, 0x0C14B000u, 2, NULL), 0x1081);
+    v = ng_bus_read(&bus, 0x0C120014u, 4, NULL);
+    CHECK_EQ("clock pair reset 2A118480", v, 0x2A118480);
+    ng_bus_write(&bus, 0x0C120018u, 0x00008000u, 4, NULL); /* clear bit 15 */
+    CHECK_EQ("clock pair clears bit 15", ng_bus_read(&bus, 0x0C120014u, 4, NULL), 0x2A110480);
+    CHECK_EQ("rh29 GENIO A idle 0x3450", ng_bus_read(&bus, 0x0C15020Au, 2, NULL), 0x3450);
+    CHECK_EQ("rh29 GENIO B idle 0x021E", ng_bus_read(&bus, 0x0C15020Cu, 2, NULL), 0x021E);
+    CHECK_EQ("rh29 pin functions reset 0x0A00", ng_bus_read(&bus, 0x0C14F000u, 2, NULL), 0x0A00);
+    CHECK_EQ("rh29 GPIO id 0xF0", ng_bus_read(&bus, 0x0C120C00u, 4, NULL), 0xF0);
+    CHECK_EQ("rh29 GPIO set/clear read 0001000F", ng_bus_read(&bus, 0x0C120C0Cu, 4, NULL), 0x0001000F);
+    CHECK_EQ("rh29 memctl +0C", ng_bus_read(&bus, 0x0800000Cu, 4, NULL), 0xBABF77FF);
+    CHECK_EQ("rh29 memctl +2C", ng_bus_read(&bus, 0x0800002Cu, 4, NULL), 0x001D52FF);
+    CHECK_EQ("rh29 memctl +4C", ng_bus_read(&bus, 0x0800004Cu, 4, NULL), 0x003D73FF);
+    CHECK_EQ("rh29 memctl +3C", ng_bus_read(&bus, 0x0800003Cu, 4, NULL), 0x001FF5FF);
+    ng_bus_write(&bus, 0x0C150420u, 0x000Fu, 2, NULL);
+    ng_bus_write(&bus, 0x0C150422u, 0x0197u, 2, NULL);
+    CHECK_EQ("rh29 zocus 0x97 = 0x6E00", ng_bus_read(&bus, 0x0C150426u, 2, NULL), 0x6E00);
+    ng_bus_write(&bus, 0x0C150422u, 0x018Fu, 2, NULL);
+    CHECK_EQ("rh29 zocus ref 1359", ng_bus_read(&bus, 0x0C150426u, 2, NULL), 1359);
+    ng_bus_write(&bus, 0x0C150422u, 0x0195u, 2, NULL);
+    CHECK_EQ("rh29 zocus sample 797", ng_bus_read(&bus, 0x0C150426u, 2, NULL), 797);
+    ng_bus_write(&bus, 0x0C150422u, 0x0039u, 2, NULL); /* UEM 0x19 = ADC control */
+    ng_bus_write(&bus, 0x0C150426u, 0x6800u, 2, NULL); /* field 13 = channel 6 BSI */
+    ng_bus_write(&bus, 0x0C150422u, 0x013Au, 2, NULL); /* read ADC result */
+    CHECK_EQ("rh29 ADC BSI 451", ng_bus_read(&bus, 0x0C150426u, 2, NULL), 451);
+    setup(&a, &bus, &cpu, 0);
+    CHECK_EQ("nem4 chip revision 0x0082", ng_bus_read(&bus, 0x0C14B000u, 2, NULL), 0x0082);
+    CHECK_EQ("nem4 GENIO A idle 0x3C56", ng_bus_read(&bus, 0x0C15020Au, 2, NULL), 0x3C56);
+    CHECK_EQ("nem4 memctl +0C", ng_bus_read(&bus, 0x0800000Cu, 4, NULL), 0xBABF6DFF);
+    ng_bus_write(&bus, 0x0C150420u, 0x000Fu, 2, NULL);
+    ng_bus_write(&bus, 0x0C150422u, 0x0039u, 2, NULL);
+    ng_bus_write(&bus, 0x0C150426u, 0x6800u, 2, NULL);
+    ng_bus_write(&bus, 0x0C150422u, 0x013Au, 2, NULL);
+    CHECK_EQ("nem4 ADC BSI 461", ng_bus_read(&bus, 0x0C150426u, 2, NULL), 461);
+
+    /* QD DMA: addresses drop bits 0-1, widths read as ones for reads, reset
+     * config value matches the phone. */
+    setup(&a, &bus, &cpu, 1);
+    CHECK_EQ("rh29 DMA cfg reset", a.dma_cfg, 0x97643200);
+    ng_bus_write(&bus, 0x0C120304u, 1u, 4, NULL); /* channel 0 enable */
+    ng_bus_write(&bus, 0x0C120314u, 0x0A000023u, 4, NULL);
+    CHECK_EQ("rh29 DMA address drops low bits", ng_bus_read(&bus, 0x0C120314u, 4, NULL), 0x0A000020u);
+    CHECK_EQ("rh29 DMA source width reads ones", ng_bus_read(&bus, 0x0C12031Cu, 4, NULL), 0xFFFFFFFFu);
+    CHECK_EQ("rh29 DMA id 0x1B", ng_bus_read(&bus, 0x0C120300u, 4, NULL), 0x1Bu);
+
+    /* QD panel: id 0x29, 16-bit RGB565 framebuffer. */
+    setup(&a, &bus, &cpu, 1);
+    CHECK_EQ("rh29 panel format RGB565", a.lcd_bits, 16);
+    ng_bus_write(&bus, 0x0C121200u, 0x09280003u, 4, NULL);
+    ng_bus_write(&bus, 0x0C121208u, 0x04u, 4, NULL);
+    ng_bus_read(&bus, 0x0C121208u, 4, NULL);
+    CHECK_EQ("rh29 panel id 0x29", ng_bus_read(&bus, 0x0C121208u, 4, NULL), 0x29);
+    ng_bus_write(&bus, 0x0C121200u, 0x09280003u, 4, NULL);
+    ng_bus_write(&bus, 0x0C121208u, 0x36u, 4, NULL); /* MADCTL */
+    ng_bus_write(&bus, 0x0C121200u, 0x09240002u, 4, NULL);
+    ng_bus_write(&bus, 0x0C121208u, 0x000000D4u, 4, NULL); /* MX|MY */
+    ng_bus_write(&bus, 0x0C121200u, 0x09280003u, 4, NULL);
+    ng_bus_write(&bus, 0x0C121208u, 0x2Cu, 4, NULL); /* RAMWR */
+    {
+        static u16 fb[176 * 208];
+        memset(fb, 0, sizeof fb);
+        a.lcd_fb = fb;
+        a.lcd_pixels = 176u * 208u;
+        ng_bus_write(&bus, 0x0C121200u, 0x89240001u, 4, NULL);
+        ng_bus_write(&bus, 0x0C121208u, 0x07E0F800u, 4, NULL); /* two RGB565 pixels */
+        CHECK_EQ("rh29 RGB565 pixel 0", a.lcd_fb[0], 0xF800);
+        CHECK_EQ("rh29 RGB565 pixel 1", a.lcd_fb[1], 0x07E0);
+    }
 }

@@ -33,6 +33,9 @@ void ng_filter_init(void);
  * scale. The destination rows written are [row0 * scale, row1 * scale). */
 void ng_filter_apply_rows(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
                           uint8_t *dst, int scale, int row0, int row1);
+/* As above, with src pixels either XRGB4444 (rgb565=0) or RGB565. */
+void ng_filter_apply_rows_fmt(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,
+                              uint8_t *dst, int scale, int row0, int row1, int rgb565);
 
 /* Render all rows. dst must hold (src_w * scale) * (src_h * scale) * 4 bytes. */
 void ng_filter_apply(NgScreenFilter filter, const uint16_t *src, int src_w, int src_h,

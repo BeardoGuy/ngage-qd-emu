@@ -39,101 +39,15 @@
  * permanent memory (PMM, item 0xD4/3, read at 0x516689D4) and, when the
  * item is missing ("EKIF: AUX startup reason not found from PMM"), uses
  * 100 (0x516689FC: movs r0, #100, after the lookup answered 0x11).
- * [HYP] Stand-in until the PMM area is understood or dumped: while C: is
- * still erased, that default reads 105, so the phone's own code formats
- * C: as a phone does after a service format of its user area. */
-#define AUX_START_PC     0x516689FCu /* NEM-4: movs r0, #100 (Thumb) */
-#define AUX_START_INSN   0x2064u
+ * [EMU] 105 is a one-shot request: with a PMM holding only the catalogue
+ * header and record 0xD4/3 = 105, ENOS reads it itself, EStart formats C:
+ * and the phone starts to its first-boot time dialog; ENOS then marks the
+ * record deleted and writes 0xD4/3 = 100.  A fresh install (erased PMM and
+ * C:) gets that record written by cdrive_first_boot() below; the phone's
+ * own code does the rest, with no firmware hook. */
 #define AUX_START_FORMAT 105u
-/* RH-29 retail EStart (0x503E9BCE): cmp r0, #0x69 (Thumb), after the failed
- * Lffs mount and HelperDrv query.  The Handoff's EStart replay shows 0x69
- * selects the phone's own C: format-helper call at 0x503E98A0; forcing this
- * first-boot result is the RH-29 analogue of the NEM-4 AUX-reason stand-in. */
-#define AUX_START_INSN_RH29 0x2869u
-#define AUX_START_FORMAT_RH29 0x69u
-/* EStart's `cmp r0, #0x69` address differs between RH-29 firmware versions
- * (v3.15, v4.00, v4.10, v4.60, v5.00 and prototypes); find the Thumb test
- * `movs r4,#0; ldrsh r0,[r5,r4]; cmp r0,#0x69; beq ...` in the ROM. */
-#define CDRIVE_CHIP      1
-#define CDRIVE_OFFSET    0x00400000u
 #define CDRIVE_SIZE      0x00400000u
 
-static u32 rh29_find_cdrive_format_pc(const NgMachine *m)
-{
-    size_t i, end = 0x400000u - 8u;
-    for (i = 0; i < end; i++) {
-        if (m->rom[i] == 0x00 && m->rom[i + 1] == 0x24 &&
-            m->rom[i + 2] == 0x28 && m->rom[i + 3] == 0x5f &&
-            m->rom[i + 4] == 0x69 && m->rom[i + 5] == 0x28 &&
-            (m->rom[i + 7] & 0xF0u) == 0xD0u) {
-            return 0x50000000u + (u32)i + 4u;
-        }
-    }
-    return 0;
-}
-
-static int aux_start_hook(ArmCpu *c, void *ctx)
-{
-    (void)ctx;
-    if (!(c->cpsr & PSR_T)) {
-        return 0;
-    }
-    c->r[0] = AUX_START_FORMAT;
-    c->next_pc = c->pc + 2u;
-    ng_log(NG_LOG_INFO, "C: is erased: AUX start-up reason %u, so the phone formats C: [HYP]",
-           AUX_START_FORMAT);
-    return 1;
-}
-
-static int rh29_cdrive_format_hook(ArmCpu *c, void *ctx)
-{
-    (void)ctx;
-    if (!(c->cpsr & PSR_T)) {
-        return 0;
-    }
-    c->r[0] = AUX_START_FORMAT_RH29;
-    c->next_pc = c->pc + 2u;
-    ng_log(NG_LOG_INFO, "C: is erased: RH-29 HelperDrv result forced to 0x69 at cycle %llu, so the phone formats C: [HYP]",
-           (unsigned long long)c->cycles);
-    return 1;
-}
-
-/* Installs the first-boot C: stand-in when C: is erased and the firmware has
- * the expected instruction there. */
-static void cdrive_first_boot(NgMachine *m)
-{
-    size_t cbase = m->model == NG_MODEL_RH29 ? 0x01000000u : 0x00800000u;
-    const u8 *c = m->rom + cbase + CDRIVE_OFFSET;
-    const u8 *insn;
-    u32 i, pc;
-    u16 expected;
-    int (*hook)(ArmCpu *, void *);
-    for (i = 0; i < CDRIVE_SIZE; i++) {
-        if (c[i] != 0xFF) {
-            return;
-        }
-    }
-    if (m->model == NG_MODEL_RH29) {
-        pc = rh29_find_cdrive_format_pc(m);
-        expected = AUX_START_INSN_RH29;
-        hook = rh29_cdrive_format_hook;
-        insn = pc ? m->rom + (pc - 0x50000000u) : NULL;
-        if (!pc) {
-            return;
-        }
-    } else {
-        pc = AUX_START_PC;
-        expected = AUX_START_INSN;
-        insn = m->rom + (AUX_START_PC - 0x51400000u);
-        hook = aux_start_hook;
-    }
-    if (!insn || (u16)(insn[0] | (insn[1] << 8)) != expected) {
-        return;
-    }
-    m->cpu.fw_hook_pc = pc;
-    m->cpu.fw_hook = hook;
-    m->cpu.fw_hook_ctx = m;
-}
 /* --- optional host time sync ------------------------------------------------
  * Ported from project-iterum's native PMM calendar provisioning. The active
  * ENOS PMM catalogue lives in the last 64 KiB of flash chip 0. Its two
@@ -209,7 +123,7 @@ static void machine_pmm_provision_fresh(NgMachine *m)
         0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0
     };
     static const u8 record[14] = {
-        0xF4, 0xD4, 3, 0, 0x55, 0xFF, 0xFF, 0xFF, 2, 0, 0x2E, 0, 105, 0
+        0xF4, 0xD4, 3, 0, 0x55, 0xFF, 0xFF, 0xFF, 2, 0, 0x2E, 0, AUX_START_FORMAT, 0
     };
     size_t base = machine_chip0_size(m) - PMM_SPAN;
     unsigned j;
@@ -232,7 +146,20 @@ static void machine_pmm_provision_fresh(NgMachine *m)
         memcpy(m->rom + base + 0x4000u, spare, sizeof spare);
     }
     memcpy(m->rom + base + 0x20u, record, sizeof record);
-    ng_log(NG_LOG_INFO, "host time sync: provisioned erased PMM catalogue [HYP]");
+    ng_log(NG_LOG_INFO, "PMM catalogue provisioned (AUX start-up reason %u) [HYP]", AUX_START_FORMAT);
+}
+
+/* Native first boot: when both the PMM and C: are erased (a fresh install),
+ * write only the PMM catalogue with the AUX start-up reason 105.  ENOS reads
+ * it and EStart formats C: itself; the phone later writes 100 back.  A PMM
+ * that already exists is never touched. */
+static void cdrive_first_boot(NgMachine *m)
+{
+    if (machine_cdrive_erased(m) && machine_pmm_is_blank(m)) {
+        machine_pmm_provision_fresh(m);
+        ng_log(NG_LOG_INFO, "fresh install: PMM asks ENOS to format C: (AUX start-up reason %u) [HYP]",
+               AUX_START_FORMAT);
+    }
 }
 
 int ng_machine_sync_host_time(NgMachine *m, int year, int month, int day,
@@ -505,6 +432,7 @@ void ng_machine_free(NgMachine *m)
         ng_flash_free(&m->flash[i]);
     }
     ng_adsp_free(&m->adsp);
+    arm_set_engine(&m->cpu, ARM_ENGINE_INTERPRETER);
     free(m->rom);
     free(m->sdram);
     m->rom = NULL;

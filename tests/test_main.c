@@ -60,6 +60,7 @@ int main(void)
     test_tone();
     test_cell();
     test_model();
+    test_jit();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

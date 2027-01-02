@@ -36,13 +36,13 @@ and is legacy diagnostic only.
 ### C: drive first boot and post-format hardware modeling
 
 Service files leave the C: LFFS partition erased (`PA 0x02400000..0x027FFFFF`).
-The RH-29 EStart mount failure path queries HelperDrv and only formats C:
-when its result is `0x69` (v4.10 EStart check at `0x503E9BCE`; v4.60 at
-`0x503E9D86`). `machine.c` installs a first-boot stand-in only while C: is
-erased and the expected `cmp r0,#0x69` instruction is present, forcing the
-HelperDrv result to `0x69` so the phone's own format helper creates LFFS.
-This is logged as `[HYP]` and is the RH-29 analogue of the NEM-4 AUX-start
-reason 105 stand-in.
+Originally the RH-29 EStart mount-failure path was reached with a first-boot
+HelperDrv stand-in (`0x69`). That hook has since been removed: a fresh
+install now writes only the native PMM catalogue record `0xD4/3 = 105`, and
+the phone's own ENOS/EStart/HelperDrv path formats C: and then writes the
+record back as 100 (see the 2027-01-01 accuracy pass below). With the real
+0.7 s Samsung sector-erase timing, formatting takes about 10-20 billion
+cycles (~2-3 minutes of phone time).
 
 Additional modeled RH-29 registers encountered after format/startup:
 
@@ -182,7 +182,8 @@ at `0x3090` only at about 198 M cycles (~1.9 s). The 1.5 s latch had already
 expired, so the check saw no power key and switched the phone off via
 `0x2F00`/hang `0x2F14`. RH-29 therefore holds the key for 5 s
 (`5 * 32768` ticks) to cover the full boot path. The hold is model-dependent
-so NEM-4 timing is unchanged.
+so NEM-4 timing is unchanged. (The 2027-01-01 model-table pass tightened the
+RH-29 hold to 2.5 s, `5 * 32768 / 2` ticks.)
 
 ### Power-key interrupt model
 
@@ -364,9 +365,9 @@ Run stock v4.10 from erased C: (fast-erase speeds up testing only):
 
 Useful harness options:
 
-* `--fast-erase` shortens flash sector-erase timing for iteration (default is
-  the realistic 0.4 s per sector; a full first-boot C: format takes about
-  25.6 s of guest time).
+* `--fast-erase` shortens flash sector-erase timing for iteration (this
+  paragraph predates the model table; the current QD default is the real
+  0.7 s per 64 KB sector, 0.2 s per 8 KB boot sector).
 * `--cdrive-in FILE` loads a previously saved 4 MiB C: image before boot
   (skips first-boot format once the hook sees a non-erased C:).
 * `--cdrive-out FILE` saves the final 4 MiB C: flash region after the run.
@@ -410,10 +411,10 @@ keyboard) in both LCD-only modes.
 ## Notes
 
 * Emulator-only stand-ins (`[HYP]`) are logged and should not be confused
-  with real-hardware validation. This includes the C: first-boot HelperDrv
-  result, the power-key hold, and the modeled panel ID/window behavior;
-  real-device testing of modified RH-29 files remains user-side. The legacy
-  `--fixture-md5` path remains an explicit diagnostic option.
+  with real-hardware validation. The first-boot PMM record layout, power-key
+  hold, DMA completion details and fixed sensor/ADC values remain emulator
+  models; the old HelperDrv PC stand-in is gone. The legacy `--fixture-md5`
+  path remains an explicit diagnostic option.
 
 ## 2026-12-21: RH-29 hardware accuracy pass
 
@@ -509,3 +510,71 @@ tree were re-read. Full hardware facts are in `docs/HARDWARE.md`.
   remains), GDB, host Bluetooth passthrough, profiles and other frontend
   tooling. The upstream CPU/cache/peripheral-bus timing model is now ported
   (see above).
+
+## 2027-01-01: RH-29/QD hardware-fidelity pass from ngagesdk/ngage-emu
+
+The measured RH-29 facts from the newer `ngagesdk/ngage-emu` (`model.c`,
+`docs/HARDWARE.md`, `flash.c`, `asic.c`, `cp15.c`) are implemented:
+
+* **Central model table.** New `src/core/model.h` / `model.c` describes both
+  NEM-4 and RH-29: flash geometry and timing, line fills, panel format/ID,
+  chip revision, clock key hold, Zocus/GENIO/pins/memctl/GPIO reset values,
+  DMA speed table, ADC table (14 channels), battery model.
+* **QD clock and bus.** Clock control pair resets to `0x2A118480` (`0x2A110480`
+  after QD clears bit 15); peripheral bus and timers 0-4 run at CPU clock /
+  (bits 15-19 + 1) = 104/3 MHz on QD; `arm_set_clock` now takes the divider;
+  DPLL lock delay 11/24 us; EL slow-block tick formula updated; MMC bus clock
+  follows clock bits 7-10.
+* **Flash.** QD Samsung parts: 16 MB with 1 MB banks and 8 MB with 512 KB
+  banks; 8 KB boot sectors in the top 64 KB; 0.7 s/64 KB and 0.2 s/8 KB
+  erase; power-on sector protection with the `0x60`/A6 sequence; lock verify
+  bit; per-model line fills (43/64) and uncached read costs (27/24).
+* **DMA.** QD controller: address low bits dropped, signed 6-bit steps,
+  8/16/32-bit widths with narrow-source burst fills, group progress and
+  measured per-model timings; DMA read identity/width quirks.
+* **Display.** QD panel ID `0x29`; generic DCS window/scan/pixel-format
+  handling (0x2A/0x2B/0x36/0x3A/0x2C); RGB565 host framebuffer and
+  screenshot path, RGB565-aware filters; status remains stable ready.
+* **Other hardware values.** QD chip rev `0x1081`, GENIO `0x3450/0x021E`,
+  pin functions `0x0A00`, Zocus `0x0461`/`0x6E00`/1359/797, memctl status
+  words and empty select, GPIO read quirks, ADC table (BSI 451), BL-6C
+  model metadata, LRB-4 HCI stand-in values from the shared module firmware.
+* **First boot / PMM.** A fresh install (erased PMM and C:) now writes the
+  native PMM record `0xD4/3 = 105`; ENOS reads it and the phone's own
+  EStart/HelperDrv formats C:, then writes 100 back. The forced HelperDrv /
+  AUX-reason hooks are gone. With real 0.7 s sector erases the fresh format
+  takes ~10-20 billion emulated cycles (~2-3 minutes of emulated phone time)
+  and was verified to reach the system UI (v4.60).
+* **Caches, CP15, TLB.** Instruction and data caches now hold their line
+  contents (write-back/clean/invalidate, SMC prefetch-ahead, DMA/self-modifying
+  coherency); CP15 c7 clean writes dirty lines back; TLB victim switches to
+  cycle counting after entry 63; page-walk cost added; timing values updated.
+* **Tests.** Added model checks for chip rev, clock pair, GENIO/pins/GPIO,
+  memctl status, Zocus, ADC, QD DMA address/width quirks and RGB565 panel
+  pixels; flash checks for QD protection/unlock and 0.7 s erase timing.
+
+## 2027-01-01 (later): x86-64/AArch64 JIT
+
+The `ngagesdk/ngage-emu` block JIT was ported and is enabled by default on
+x86-64 and AArch64:
+
+* Added `arm_block.c` (front end: decodes and times blocks from I-cache line
+  contents, tracks D-cache/D-TLB line tables and dispatches blocks),
+  `arm_jit_make.c`, `arm_jit_mem.c`, `arm_jit_x64.c`, `arm_jit_a64.c`,
+  `arm_jit.h` and `arm_jit_emit.h`.
+* Integrated JIT hooks with the local cache/TLB/CP15 implementation
+  (line fills/drops, D-cache dirty/clean tables, TLB page drops/returns,
+  reset invalidation) and added `ArmEngine`/`arm_set_engine`,
+  `arm_fetch_page`/`arm_fetch_line`, `cp15_itlb_mask`, and handler-table
+  accessors.
+* Updated the interpretive CPU model to the newer measured semantics the JIT
+  assumes (MUL/MULL timing, LDM/STM base writeback and result latency, MSR SPSR
+  and MRC p15 timing, single-transfer bit-4 decoding), and fixed fast paths
+  so both engines match cycle-for-cycle.
+* Frontend enables the JIT by default on x86-64/AArch64 and adds
+  `--interpreter`; the launcher is unchanged and passes normal run options.
+* Tests: ported `test_jit.c` (400 random ARM/Thumb programs in lockstep,
+  `ngcore-tests` 630 checks, 0 failures); `ngfront-tests` 40 checks.
+  v4.60 boot to UI at 4,000,000,000 cycles is pixel-identical and same
+  PC/cycle between JIT and interpreter; the JIT run was ~2.1x faster on the
+  same boot workload.

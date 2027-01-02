@@ -91,6 +91,8 @@ static void usage(void)
             "  --fresh          start from the installed firmware: ignore the kept\n"
             "                   C: drive and settings, and keep nothing from this run\n"
             "  --screenshot F   save the screen to the BMP file F when the run ends\n"
+            "  --interpreter    run the phone's code with the interpreter instead of\n"
+            "                   the x86-64/AArch64 JIT\n"
             "  --verbose        log device and chip traffic\n"
             "  --trace          log every instruction\n"
             "  --trace-from N   log every instruction from CPU cycle N on\n"
@@ -939,7 +941,8 @@ static void save_flash_changes(NgMachine *m, const u8 *installed)
 /* Writes the LCD picture to a BMP file. */
 static void save_screenshot(NgMachine *m, const char *path)
 {
-    SDL_Surface *s = SDL_CreateSurfaceFrom(NG_LCD_W, NG_LCD_H, SDL_PIXELFORMAT_XRGB4444,
+    SDL_Surface *s = SDL_CreateSurfaceFrom(NG_LCD_W, NG_LCD_H,
+                                           m->asic.lcd_bits == 16 ? SDL_PIXELFORMAT_RGB565 : SDL_PIXELFORMAT_XRGB4444,
                                            m->framebuffer, NG_LCD_W * 2);
     if (!s || !SDL_SaveBMP(s, path)) {
         fprintf(stderr, "cannot save %s: %s\n", path, SDL_GetError());
@@ -986,7 +989,7 @@ static int cmd_run(int argc, char **argv)
     char imei[NG_IMEI_DIGITS + 1], err[160], cid_hex[2 * NG_CID_BYTES + 1], cid_desc[160];
     u8 base_cid[NG_CID_BYTES];
     int i, trace = 0, lenient = 0, code, from_rom, fresh = 0, writable = 0, verbose = 0, cid_fixed = 0;
-    int no_sim = 0, sync_time = 0;
+    int no_sim = 0, sync_time = 0, interpreter = 0;
     u64 trace_from = 0;
     u8 *flash, *image;
     NgMachine *m;
@@ -1020,6 +1023,8 @@ static int cmd_run(int argc, char **argv)
             trace_from = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--verbose")) {
             verbose = 1;
+        } else if (!strcmp(argv[i], "--interpreter")) {
+            interpreter = 1;
         } else if (!strcmp(argv[i], "--lenient")) {
             lenient = 1;
         } else if (!strcmp(argv[i], "--fresh")) {
@@ -1185,6 +1190,9 @@ static int cmd_run(int argc, char **argv)
         ng_log_set_level(NG_LOG_TRACE);
     } else if (verbose) {
         ng_log_set_level(NG_LOG_DEBUG);
+    }
+    if (!interpreter && !trace && !arm_set_engine(&m->cpu, ARM_ENGINE_JIT)) {
+        ng_log(NG_LOG_INFO, "no machine code on this computer: the interpreter runs the phone's code");
     }
     ng_log(NG_LOG_INFO, "IMEI %s", m->imei);
     ng_cid_format(m->mmc_cid, cid_hex, cid_desc, (int)sizeof cid_desc);

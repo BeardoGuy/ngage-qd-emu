@@ -60,6 +60,8 @@ typedef struct ArmTlb
 {
     ArmTlbEntry e[ARM_TLB_ENTRIES];
     u32 lockdown; /* c10: base [31:26], victim [25:20], P [0] */
+    u32 counting; /* once a miss took entry 63, victim counts CPU cycles */
+    u64 count_from;
     u8 hint[16];  /* last matched entry per 4 KB page hash (not architectural) */
 } ArmTlb;
 
@@ -91,7 +93,13 @@ typedef struct ArmFastPage
     u64 gen;  /* NgBus.gen when filled; 0 = empty */
     u32 key;  /* virtual page | 1 for user-mode permissions */
     u32 pa;   /* physical page */
-    u8 *host; /* host memory for the page, or NULL: use the bus */
+    /* host memory for the page, or NULL: use the bus; wr in the table of
+     * the writes, rd in the others */
+    union
+    {
+        const u8 *rd;
+        u8 *wr;
+    } host;
     const NgRegion *region;
     int attr; /* ARM_MEM_CACHED | ARM_MEM_BUFFERED, as the control register allows */
 } ArmFastPage;
@@ -100,8 +108,10 @@ typedef struct ArmFastPage
 #define ARM_MEM_BUFFERED 1 /* the page's B bit, with the MMU on */
 
 /* Caches, write buffer and memory timing (arm920t.c, "memory timing").
- * The caches are timing only: tags, no data, so memory always holds the
- * newest data. Not architectural state beyond the timing it gives. */
+ * Both caches hold their lines' contents: code changed in memory runs as it
+ * was until its line is invalidated or replaced; data a DMA channel wrote
+ * stays unseen likewise, and memory does not get a store to a dirty line
+ * before that line is written back. */
 #define ARM_DC_SETS     256 /* 8 KB, 2-way, 16-byte lines [DEV] */
 #define ARM_IC_SETS     512 /* 16 KB, 2-way, 16-byte lines [DEV] */
 #define ARM_WB_DEPTH    16  /* write buffer entries (a store each) [DEV] */
@@ -111,8 +121,12 @@ typedef struct ArmMem
 {
     /* Line MVA | 1 when valid; D-cache: | 2 when dirty. */
     u32 dtag[ARM_DC_SETS][2];
+    u32 dpa[ARM_DC_SETS][2];      /* physical address written back on eviction */
+    u8 ddata[2][ARM_DC_SETS][16]; /* D-cache line contents, by way */
     u32 itag[ARM_IC_SETS][2];
+    u8 idata[ARM_IC_SETS][2][16]; /* I-cache line contents, as filled */
     u32 iline;                                     /* MVA of the line the last fetch hit | 1; 0 = none */
+    u32 iset, iway;                                /* its set and way */
     u8 dvictim[ARM_DC_SETS], ivictim[ARM_IC_SETS]; /* next way to replace */
     int dirty;                                     /* dirty lines in the D-cache */
     int wb_frac;                                   /* the write buffer's drain time, 1/100 cycles left over */
@@ -170,6 +184,9 @@ typedef struct ArmCpu
     int abort; /* set by memory helpers on a data abort */
     ArmStop stop;
     int strict; /* stop on unmapped physical accesses */
+    /* 1: LDM/STM addresses with A1 set access halfwords (Bluetooth module's
+     * processor); 0 on the phone's ARM915T. */
+    int block_a1;
     int trace;
     u64 trace_from; /* with trace: first cycle to log */
 
@@ -184,6 +201,11 @@ typedef struct ArmCpu
      * the cycle a load right after a store loses [DEV]. */
     u32 st_pc;
     u64 st_end;
+    /* The last MRC p15 likewise: the next one to the same register right
+     * after it waits a cycle [DEV]. */
+    u32 mrc_pc;
+    int mrc_rd;
+    u64 mrc_end;
     /* Accesses that missed the fast paths (for --profile; counted on the
      * full path only). Not architectural state. */
     u64 miss_fetch, miss_read, miss_write;
@@ -206,9 +228,24 @@ typedef struct ArmCpu
     u32 fw_hook_pc;
     int (*fw_hook)(struct ArmCpu *c, void *ctx);
     void *fw_hook_ctx;
+
+    /* An instruction address the JIT must leave to the interpreter; 0: none. */
+    u32 watch_pc;
+    struct JitState *jit; /* the JIT's memory; NULL: interpreter */
 } ArmCpu;
 
+/* How arm_run executes instructions. Both give the same state in the same
+ * cycle; the plain interpreter is the reference for the JIT. */
+typedef enum
+{
+    ARM_ENGINE_INTERPRETER = 0,
+    ARM_ENGINE_JIT /* machine code made from the I-cache's lines (arm_block.c) */
+} ArmEngine;
+
 void arm_init(ArmCpu *cpu, NgBus *bus);
+/* Chooses the engine; a reset keeps it. Returns 0, and leaves the
+ * interpreter, if there is no JIT for the host or no memory for code. */
+int arm_set_engine(ArmCpu *cpu, ArmEngine engine);
 void arm_reset(ArmCpu *cpu);
 /* Run until at least `cycles` have elapsed or the CPU stops. */
 ArmStop arm_run(ArmCpu *cpu, u64 cycles);
@@ -243,6 +280,26 @@ int arm_cache_op(ArmCpu *cpu, int crm, int opc2, u32 v);
 int arm_walk_cost(ArmCpu *cpu, u32 pa);
 void arm_write(ArmCpu *cpu, u32 va, u32 value, int size, int user);
 
+/* A word of an LDM or STM (see block_a1). */
+static inline u32 arm_read_block(ArmCpu *c, u32 addr)
+{
+    if (c->block_a1 && (addr & 2u)) {
+        u32 lo = arm_read(c, addr, 2, 0);
+        return lo | arm_read(c, addr + 2u, 2, 0) << 16;
+    }
+    return arm_read(c, addr, 4, 0);
+}
+
+static inline void arm_write_block(ArmCpu *c, u32 addr, u32 v)
+{
+    if (c->block_a1 && (addr & 2u)) {
+        arm_write(c, addr, v & 0xFFFFu, 2, 0);
+        arm_write(c, addr + 2u, v >> 16, 2, 0);
+        return;
+    }
+    arm_write(c, addr, v, 4, 0);
+}
+
 /* Interlock helpers (timing.h) */
 static inline void arm_use_reg(ArmCpu *c, int reg)
 {
@@ -264,11 +321,22 @@ static inline void arm_loaded_reg(ArmCpu *c, int reg, int latency)
 /* Fills the ARM decoder's table (arm_exec.c); arm_init calls it. */
 void arm_decode_init(void);
 void arm_exec_arm(ArmCpu *cpu, u32 insn);
+typedef void (*ArmHandler)(ArmCpu *cpu, u32 insn);
+/* What arm_exec_arm calls for insn once its condition holds, and what
+ * arm_exec_thumb calls. */
+ArmHandler arm_handler_of(u32 insn);
+ArmHandler arm_thumb_handler_of(u32 insn);
 /* The same without the table, for the tests. */
 void arm_exec_arm_full(ArmCpu *cpu, u32 insn);
 void arm_exec_thumb(ArmCpu *cpu, u32 insn);
 /* The same without the copies, for the tests. */
 void arm_exec_thumb_full(ArmCpu *cpu, u32 insn);
+
+/* For arm_block.c: the fetch fast path's entry for va if the I-TLB holds its
+ * page, and it is cacheable and has host memory, else NULL; and the I-cache
+ * line with va, filled first if need be (the cost goes to insn_cycles). */
+const ArmFastPage *arm_fetch_page(ArmCpu *cpu, u32 va, int user);
+void arm_fetch_line(ArmCpu *cpu, const ArmFastPage *e, u32 va);
 
 /* cp15.c */
 void cp15_reset(ArmCpu *cpu);
@@ -277,6 +345,9 @@ int cp15_mcr(ArmCpu *cpu, int opc1, int crn, int crm, int opc2, u32 value);
 /* access: 0 read, 1 write, 2 instruction fetch. Returns 0 on success or
  * the fault status (domain << 4 | status). */
 u32 cp15_translate(ArmCpu *cpu, u32 va, int access, int user, u32 *pa, u8 *cb);
+/* The I-TLB's entry for va (cp15_translate then costs nothing): the mask of
+ * the part around va that has the same permissions. 0: none, or MMU off. */
+u32 cp15_itlb_mask(ArmCpu *cpu, u32 va);
 u32 cp15_mva(const ArmCpu *cpu, u32 va);
 
 #endif

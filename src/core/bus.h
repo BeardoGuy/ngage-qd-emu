@@ -49,6 +49,7 @@ typedef struct NgRegion
     int kind;     /* NG_MEM_* */
     int cost_n;   /* cycles for a nonsequential access (see kind) */
     int cost_s;   /* cycles for a sequential access (see kind) */
+    int fill, ifill; /* NG_MEM_FLASH: D- and I-cache line-fill cycles */
     NgIoRead io_read;
     NgIoWrite io_write;
     NgIoDirect io_direct; /* optional */

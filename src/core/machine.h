@@ -33,7 +33,8 @@ typedef struct NgMachine
     NgRomInfo rom_info;
     u8 *rom;   /* flash contents, NG_FLASH_IMAGE_SIZE bytes */
     u8 *sdram; /* 16 MB */
-    /* 12-bit display contents as 0x0RGB per pixel, for the host. */
+    /* Display contents per pixel for the host: XRGB4444 on NEM-4, RGB565
+     * on RH-29 (see asic.lcd_bits). */
     u16 framebuffer[NG_LCD_W * NG_LCD_H];
     /* Keys held on the device: NG_KEY_BIT(NgKey) set while down. */
     u32 keys;

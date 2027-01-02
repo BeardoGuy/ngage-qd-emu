@@ -91,20 +91,21 @@ with a message saying the build cannot read them.
 
 `ctest` runs:
 
-- `ngcore-tests` (593 checks): CPU, MMU, IMEI, MMC/CID, MMC controller,
-  Nokia firmware decoding, flash, SIM, C55x/C5509 core, tone, simulated
-  cell and the RH-29 model tests (ADSP gating, MMC slot power, hot swap,
-  watchdog, power-key latch, LCD panel status, Zocus ID). No SDL or
-  firmware files are needed.
-- `ngfront-tests` (29 checks): keyboard and gamepad mapping.
+- `ngcore-tests` (630 checks): CPU, MMU, IMEI, MMC/CID, MMC controller,
+  Nokia firmware decoding, flash/protection, SIM, C55x/C5509 core, tone,
+  simulated cell, JIT/interpreter lockstep and the RH-29 model tests (ADSP
+  gating, MMC slot power, hot swap, watchdog, power-key latch, clock/GPIO,
+  DMA, ADC, RGB565 panel and Zocus values). No SDL or firmware files are
+  needed.
+- `ngfront-tests` (40 checks): keyboard/gamepad mapping and keymap save/load.
 
 ## Profile-guided builds
 
-The C interpreter is the hot path. Building the core and frontend with
-Clang's profile-guided instrumentation/use (`-fprofile-instr-generate` /
-`-fprofile-instr-use`) gives extra headroom on slower hosts; train on a
-boot and a game run. The measurements from the reference Windows build are
-in [RH29_EMU_NOTES.md](RH29_EMU_NOTES.md).
+The CPU JIT and interpreter are the hot paths. Building the core and
+frontend with Clang's profile-guided instrumentation/use
+(`-fprofile-instr-generate` / `-fprofile-instr-use`) gives extra headroom on
+slower hosts; train on a boot and a game run. The measurements from the
+reference Windows build are in [RH29_EMU_NOTES.md](RH29_EMU_NOTES.md).
 
 ## CI packages
 

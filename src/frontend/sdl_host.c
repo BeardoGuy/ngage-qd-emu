@@ -706,7 +706,7 @@ typedef struct FilterJob
 {
     NgScreenFilter filter;
     const uint16_t *src;
-    int src_w, src_h, scale;
+    int src_w, src_h, scale, rgb565;
     uint8_t *dst;
     int row0, row1;
 } FilterJob;
@@ -752,8 +752,8 @@ static int SDLCALL filter_worker_main(void *data)
         seen = p->generation;
         job = p->jobs[w->index];
         SDL_UnlockMutex(p->mutex);
-        ng_filter_apply_rows(job.filter, job.src, job.src_w, job.src_h, job.dst, job.scale,
-                             job.row0, job.row1);
+        ng_filter_apply_rows_fmt(job.filter, job.src, job.src_w, job.src_h, job.dst, job.scale,
+                                 job.row0, job.row1, job.rgb565);
         SDL_LockMutex(p->mutex);
         p->pending--;
         if (p->pending == 0) {
@@ -801,11 +801,11 @@ static void filter_pool_init(FilterPool *p)
 }
 
 static void filter_pool_run(FilterPool *p, NgScreenFilter filter, const uint16_t *src, int sw, int sh,
-                            uint8_t *dst, int scale)
+                            uint8_t *dst, int scale, int rgb565)
 {
     int t;
     if (p->worker_count <= 0) {
-        ng_filter_apply_rows(filter, src, sw, sh, dst, scale, 0, sh);
+        ng_filter_apply_rows_fmt(filter, src, sw, sh, dst, scale, 0, sh, rgb565);
         return;
     }
     for (t = 0; t < p->bands; t++) {
@@ -815,6 +815,7 @@ static void filter_pool_run(FilterPool *p, NgScreenFilter filter, const uint16_t
         j->src_w = sw;
         j->src_h = sh;
         j->scale = scale;
+        j->rgb565 = rgb565;
         j->dst = dst;
         j->row0 = sh * t / p->bands;
         j->row1 = sh * (t + 1) / p->bands;
@@ -824,7 +825,7 @@ static void filter_pool_run(FilterPool *p, NgScreenFilter filter, const uint16_t
     p->generation++;
     SDL_BroadcastCondition(p->start);
     SDL_UnlockMutex(p->mutex);
-    ng_filter_apply_rows(filter, src, sw, sh, dst, scale, p->jobs[0].row0, p->jobs[0].row1);
+    ng_filter_apply_rows_fmt(filter, src, sw, sh, dst, scale, p->jobs[0].row0, p->jobs[0].row1, rgb565);
     SDL_LockMutex(p->mutex);
     while (p->pending > 0) {
         SDL_WaitCondition(p->done, p->mutex);
@@ -909,7 +910,8 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         return 1;
     }
     SDL_SetDefaultTextureScaleMode(ren, SDL_SCALEMODE_NEAREST);
-    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB4444, SDL_TEXTUREACCESS_STREAMING, NG_LCD_W, NG_LCD_H);
+    tex = SDL_CreateTexture(ren, m->asic.lcd_bits == 16 ? SDL_PIXELFORMAT_RGB565 : SDL_PIXELFORMAT_XRGB4444,
+                            SDL_TEXTUREACCESS_STREAMING, NG_LCD_W, NG_LCD_H);
     SDL_SetTextureScaleMode(tex, filter == NG_FILTER_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     frame = lcd ? NULL : load_frame(ren, &screen);
     if (lcd) {
@@ -1065,7 +1067,7 @@ int ng_host_run(NgMachine *m, const NgHostOptions *opt)
         }
         if (cpu_filter && filter_tex && filter_pixels) {
             filter_pool_run(&filter_pool, filter, m->framebuffer, NG_LCD_W, NG_LCD_H,
-                            filter_pixels, filter_scale);
+                            filter_pixels, filter_scale, m->asic.lcd_bits == 16);
             SDL_UpdateTexture(filter_tex, NULL, filter_pixels, NG_LCD_W * filter_scale * 4);
             SDL_RenderTexture(ren, filter_tex, NULL, &screen);
         } else {

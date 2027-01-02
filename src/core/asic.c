@@ -297,6 +297,7 @@
 
 #include "keys.h"
 #include "log.h"
+#include "model.h"
 
 /* [CAL] Wait states of the ASIC register bus, in CPU cycles. */
 #define ASIC_COST_N 4
@@ -305,13 +306,19 @@
 /* [CAL] On-chip RAM access cost. */
 #define ISRAM_COST 1
 
-/* Peripheral bus timing, in 26 MHz ticks [DEV] (upstream arm920t.c). */
+/* Peripheral bus timing, in ticks of the bus clock (CPU clock divided by
+ * bits 15-19 of the clock control register + 1) [DEV]. */
 #define TICKS_ISRAM_R 8
 #define TICKS_ISRAM_W 6
 #define TICKS_REGS_R  7
-#define TICKS_CHIPREV 10
-#define TICKS_SLOW_R  12
 #define TICKS_WRITE_LESS 2
+#define SLOW_TICKS(ticks, cycles, div) ((int)((ticks) + ((cycles) + (div) - 1u) / (div)))
+#define SLOW_R(div)                    SLOW_TICKS(6u, 21u, div)
+#define SLOW_W(div)                    SLOW_TICKS(3u, 25u, div)
+#define SLOW_DIV_R(div)                SLOW_TICKS(8u, 12u, div)
+#define SLOW_DIV_W(div)                SLOW_TICKS(4u, 20u, div)
+#define CHIPREV_R(div)                 SLOW_TICKS(7u, 9u, div)
+#define MDI_R(div)                     SLOW_TICKS(6u, 23u, div)
 #define TICKS_PORT       7
 #define MEMCTL_COST      4
 
@@ -336,15 +343,11 @@
 #define DMA_STEP        0x40u
 #define DMA_SRC0        6    /* bank 0 interrupt source of channel 0 */
 #define DMA_WORD_NS     150u /* [HYP] time per 32-bit word moved */
-/* The card's bus clock: 8.66 MHz [DOC: both RH-29 and NEM-4 service
- * manuals, system module "MMC interface"], 26 MHz / 3. The RH-29 MMC
- * interface uses 3 lines (CLK, CMD, DAT0); a block takes a start bit,
- * 8n data bits, a 16-bit CRC and an end bit on that one line. */
-#define MMC_CLK_HZ   (SYSCLK_HZ / 3u)
+/* The RH-29 MMC interface uses 3 lines (CLK, CMD, DAT0); a block takes a
+ * start bit, 8n data bits, a 16-bit CRC and an end bit on that one line. */
 #define MMC_BLK_BITS 18u /* start bit, CRC and end bit */
 static void dma_finish(NgAsic *a, int ch);
 #define CHIP_REV       0x14B000u
-#define CHIP_REV_VALUE 0x0082u
 #define FRAME          0x150112u
 #define GENIO          0x150200u
 static const u32 grp_pending[NG_IRQ_GROUPS] = {
@@ -387,28 +390,27 @@ static const u32 grp_enable[NG_IRQ_GROUPS] = {
 #define UEM_STATUS     0x3Fu
 #define UEM_POWER_KEY  0x0002u
 #define POWER_KEY_HOLD_NEM4 (3u * 32768u / 2u) /* 1.5 s */
-#define POWER_KEY_HOLD_RH29 (5u * 32768u)      /* 5 s */
+#define POWER_KEY_HOLD_RH29 (5u * 32768u / 2u) /* 2.5 s [DEV] */
 
 /* UEM ADC [ROM]: software writes the channel to bits 11-15 of register
  * 0x39 (or 0x139: the bootstrap and the Symbian kernel use that one) and
- * reads the 10-bit result from 0x3A. Channels seen: 13 the battery's BSI
- * resistor (bootstrap 0x3138, kernel 0x503831E0), 25 read eight times in
- * a row by ENOS's battery check, 3, 5, 12 and 23 by the kernel at start-up.
- * [HYP] values of a phone on a charged Nokia battery, no charger: */
+ * reads the 10-bit result from 0x3A. The field holds (channel << 1) | 1;
+ * even values select something else and read 0.  The per-channel tables
+ * are the measured RH-29/NEM-4 values (model.h). */
 #define UEM_ADC_CTRL 0x39u
-#define ADC_CH_BSI   13u
-#define ADC_CH_VBAT  25u
+
+static const NgModelHw *model_hw(const NgAsic *a)
+{
+    return ng_model_hw(a->is_rh29 ? NG_MODEL_RH29 : NG_MODEL_NEM4);
+}
 
 static u32 uem_adc(const NgAsic *a)
 {
-    switch ((unsigned)(a->adc_sel >> 11)) {
-    case ADC_CH_BSI:
-        return NG_UEM_ADC_BATTERY;
-    case ADC_CH_VBAT:
-        return 0x28A; /* 3.9 V: ENOS reads 6.0 mV a step [ROM] */
-    default:
+    unsigned field = (unsigned)(a->adc_sel >> 11);
+    if (!(field & 1u) || (field >> 1) >= 14u) {
         return 0;
     }
+    return model_hw(a)->adc[field >> 1];
 }
 
 /* UEM loop-backs for ENOS's power-on self-tests [ROM: St_func.c, flash
@@ -854,8 +856,8 @@ static void sbus_command(NgAsic *a, u16 cmd)
 {
     if (cmd & SBUS_READ) {
         u32 v = a->sbus_regs[sbus_index(cmd)];
-        u32 power_hold = a->is_rh29 ? POWER_KEY_HOLD_RH29 : POWER_KEY_HOLD_NEM4;
-        if (sbus_index(cmd) == UEM_STATUS && (a->clock32k < power_hold || (a->keys & NG_KEY_BIT(NG_KEY_POWER)))) {
+        const NgModelHw *hw = model_hw(a);
+        if (sbus_index(cmd) == UEM_STATUS && (a->clock32k < hw->key_hold || (a->keys & NG_KEY_BIT(NG_KEY_POWER)))) {
             v |= UEM_POWER_KEY;
         }
         if (sbus_index(cmd) == NG_UEM_ADC_RESULT) {
@@ -865,10 +867,10 @@ static void sbus_command(NgAsic *a, u16 cmd)
             v = lprf_read(a, sbus_index(cmd) & 0x1Fu);
         }
         if (sbus_index(cmd) == ZOCUS_REF) {
-            v = ZOCUS_REF_VALUE;
+            v = hw->zocus_ref;
         }
         if (sbus_index(cmd) == ZOCUS_SAMPLE) {
-            v = ZOCUS_SAMPLE_VAL;
+            v = hw->zocus_sample;
         }
         switch (sbus_index(cmd)) {
         case UEM_REG(0x0B):
@@ -1044,28 +1046,56 @@ static u64 rescale_phase(u64 phase, u32 old_hz, u32 new_hz)
     return old_hz ? (phase * new_hz + old_hz / 2u) / old_hz : phase;
 }
 
+/* CPU cycles per tick of the peripheral bus and timers 0-4 [DEV]: bits
+ * 15-19 of the clock control register plus one.  At stock speed (0x2A118480
+ * on the NEM-4) that is 4 -> 26 MHz; the QD clears bit 15 (0x2A110480) and
+ * gets 3 -> 34.67 MHz. */
+static u32 bus_div(const NgAsic *a) { return ((a->clock >> 15) & 0x1Fu) + 1u; }
+
+/* The CPU's clock or the bus's divider changed. */
+static void clocks_changed(NgAsic *a, u32 hz)
+{
+    u32 old_hz = a->cpu_hz;
+    int i;
+    ng_tone_run(&a->tone, a->cpu->cycles, old_hz);
+    a->frame_frac = rescale_phase(a->frame_frac, old_hz, hz);
+    for (i = 0; i < NG_TIMERS; i++) {
+        a->timer[i].frac %= bus_div(a);
+    }
+    a->cpu_hz = hz;
+    arm_set_clock(a->cpu, bus_div(a));
+}
+
+/* The CPU DPLL's lock time [DEV]: 11 us for 26 MHz x 4, about 24 us for
+ * values that divide the reference.  The CPU runs at 26 MHz meanwhile. */
+#define DPLL_LOCK_US     11u
+#define DPLL_LOCK_DIV_US 24u
+
 static void dpll_write(NgAsic *a, int n, u32 v)
 {
-    u32 mult = (v >> 7) & 0x1F, div = ((v >> 5) & 3) + 1, hz = SYSCLK_HZ;
+    u32 mult = (v >> 7) & 0x1F, div = ((v >> 5) & 3) + 1;
+    int on = (v & 0x10) && mult >= 2;
     v &= 0xFFFFu;
-    if ((v & 0x10) && mult >= 2) {
-        a->dpll[n] = v | 1; /* locked */
-        hz = (u32)((u64)SYSCLK_HZ * mult / div);
-    } else {
-        a->dpll[n] = v & ~1u; /* bypass */
+    if (n != DPLL_CPU) {
+        a->dpll[n] = on ? v | 1u : v & ~1u;
+        return;
     }
-    if (n == DPLL_CPU && hz != a->cpu_hz) {
-        u32 old_hz = a->cpu_hz;
-        int i;
-        ng_asic_advance(a, a->cpu->cycles);
-        ng_tone_run(&a->tone, a->cpu->cycles, old_hz);
-        a->frame_frac = rescale_phase(a->frame_frac, old_hz, hz);
-        for (i = 0; i < NG_TIMERS; i++) {
-            a->timer[i].frac = rescale_phase(a->timer[i].frac, old_hz, hz);
-        }
-        a->cpu_hz = hz;
-        arm_set_clock(a->cpu, hz);
+    ng_asic_advance(a, a->cpu->cycles);
+    a->dpll[n] = v & ~1u;
+    a->dpll_lock_at = 0;
+    clocks_changed(a, SYSCLK_HZ);
+    if (on) {
+        a->dpll_hz = (u32)((u64)SYSCLK_HZ * mult / div);
+        a->dpll_lock_at = a->cpu->cycles +
+            (u64)(div > 1u ? DPLL_LOCK_DIV_US : DPLL_LOCK_US) * (SYSCLK_HZ / 1000000u);
     }
+}
+
+static void dpll_locked(NgAsic *a)
+{
+    a->dpll_lock_at = 0;
+    a->dpll[DPLL_CPU] |= 1u;
+    clocks_changed(a, a->dpll_hz);
 }
 
 static void clk_request(NgAsic *a, u32 v)
@@ -1928,10 +1958,13 @@ static void lprf_send(NgAsic *a, const u8 *msg, unsigned len)
 
 static void lprf_command(NgAsic *a, unsigned len)
 {
-    /* Return parameters of the commands BT start-up reads [HYP values]. */
-    static const u8 version[] = { 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00 };
-    static const u8 features[] = { 0xFF, 0xFF, 0x0F, 0x00, 0x08, 0x08, 0x00, 0x00 };
-    static const u8 buffers[] = { 0x53, 0x01, 0x40, 0x08, 0x00, 0x08, 0x00 };
+    /* Return parameters of the commands BT start-up reads; the same on the
+     * LRB-2 (NEM-4) and LRB-4 (RH-29), whose module firmware is byte for
+     * byte the same [DEV run: btfw]: version 01 0001 01 0001 0248, features
+     * BF 28 21, four 512-byte ACL buffers and no speech buffers. */
+    static const u8 version[] = { 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x48, 0x02 };
+    static const u8 features[] = { 0xBF, 0x28, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    static const u8 buffers[] = { 0x00, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00 };
     static const u8 bdaddr[] = { 0x01, 0x00, 0x00, 0xE0, 0x00, 0x00 };
     const u8 *in = a->lprf_in;
     const u8 *ret = NULL;
@@ -2264,29 +2297,27 @@ static int sim_write(NgAsic *a, u32 r, u16 v)
 
 /* --- timers ----------------------------------------------------------- */
 
-/* Timer rates. [ROM] Symbian's tick is timer 0's interrupt: its handler
- * (ekern 0x503225B0) acknowledges timer 0 and counts one tick, and the
- * kernel counts time as ticks * 15625 us (0x50323CC4). A phone runs
- * timer 0 in mode 2 with reload 406250 [DEV], which is 1/64 s at the
- * 26 MHz system clock, so mode 2 counts at 26 MHz. Timer 1 (mode 1) is
- * the kernel's millisecond timer: it is loaded with ms * 26000 (ekern
- * 0x50322B74, the MMC driver's 60 is a 60 ms wait), so [HYP] it too
- * counts at 26 MHz. Timer 5 in mode 1 counts at about 32 kHz on a phone
- * [DEV]; [HYP] the other mode 1 timers do the same. */
-#define TIMER_MS_HZ SYSCLK_HZ
+/* Timers 0-4 count at the peripheral bus clock (bus_div CPU cycles a tick)
+ * divided by prescaler + 1; mode 1 counts down through 0 and on below it,
+ * mode 2 shows 0 for a tick and then reloads (period reload + 1),
+ * expiring on the tick after 0.  Timer 5 alone counts at the 32 kHz sleep
+ * clock in mode 1.  [DEV: ngbench] */
+#define TIMER_SLOW     5
+static int timer_runs(const NgTimer *t) { return t->mode == 1 || t->mode == 2; }
 
-static u32 timer_hz(const NgAsic *a, const NgTimer *t)
+static void timer_serve(NgAsic *a, int n, int on)
 {
-    if (t->mode == 1) {
-        return t == &a->timer[1] ? TIMER_MS_HZ : TIMER_SLOW_HZ;
-    }
-    if (t->mode == 2) {
-        return TIMER_FAST_HZ;
-    }
-    return 0;
+    a->timer[n].served = on ? 1u : 0u;
+    ng_asic_set_source(a, n, on);
 }
 
-void ng_asic_advance(NgAsic *a, u64 now)
+static int slow_read_cycles(const NgAsic *a)
+{
+    u64 need = (u64)5 * a->cpu_hz - a->frame_frac;
+    return (int)((need + TIMER_SLOW_HZ - 1) / TIMER_SLOW_HZ);
+}
+
+static void advance(NgAsic *a, u64 now)
 {
     u64 d = now > a->now ? now - a->now : 0;
     int n;
@@ -2308,11 +2339,12 @@ void ng_asic_advance(NgAsic *a, u64 now)
         return;
     }
     {
-        u64 ticks;
+        u64 ticks, slow;
         a->frame_frac += d * TIMER_SLOW_HZ;
         ticks = a->frame_frac / a->cpu_hz;
         a->frame_frac %= a->cpu_hz;
         a->clock32k += ticks;
+        slow = ticks;
         uem_watchdog_check(a);
         while (ticks) {
             if (ticks <= a->frame_count) {
@@ -2324,59 +2356,86 @@ void ng_asic_advance(NgAsic *a, u64 now)
             a->frames++;
             grp_raise(a, 2, (u16)(FRAME_TICK_BIT | (a->frames == a->frame_cmp ? FRAME_CMP_BIT : 0u)));
         }
-    }
-    for (n = 0; n < NG_TIMERS; n++) {
-        NgTimer *t = &a->timer[n];
-        u32 hz = timer_hz(a, t);
-        u64 ticks;
-        if (!hz || (!t->counter && t->mode == 2)) {
-            continue;
-        }
-        t->frac += d * hz;
-        ticks = t->frac / a->cpu_hz;
-        t->frac %= a->cpu_hz;
-        if (t->mode == 1) {
-            u32 old = t->counter;
-            t->counter -= (u32)ticks;
-            if ((s32)old >= 0 && ticks > (u64)old) {
-                ng_asic_set_source(a, n, 1);
+        for (n = 0; n < NG_TIMERS; n++) {
+            NgTimer *t = &a->timer[n];
+            u64 ticks = slow;
+            if (!timer_runs(t)) {
+                continue;
             }
-            continue;
-        }
-        while (ticks && t->counter) {
-            if (ticks < t->counter) {
+            if (n != TIMER_SLOW) {
+                t->frac += d;
+                ticks = t->frac / bus_div(a);
+                t->frac %= bus_div(a);
+            }
+            if (t->prescaler) {
+                u64 per = (u64)t->prescaler + 1u;
+                ticks += t->pre_left;
+                t->pre_left = (u32)(ticks % per);
+                ticks /= per;
+            }
+            if (t->mode == 1) {
+                u32 old = t->counter;
                 t->counter -= (u32)ticks;
-                break;
+                if ((s32)old >= 0 && ticks > (u64)old) {
+                    timer_serve(a, n, 1);
+                }
+                continue;
             }
-            ticks -= t->counter;
-            t->counter = t->reload;
-            ng_asic_set_source(a, n, 1);
+            while (ticks) {
+                if (!t->counter) {
+                    t->counter = t->reload;
+                    ticks--;
+                    timer_serve(a, n, 1);
+                    if (!t->reload) {
+                        break;
+                    }
+                    continue;
+                }
+                if (ticks <= t->counter) {
+                    t->counter -= (u32)ticks;
+                    break;
+                }
+                ticks -= t->counter;
+                t->counter = 0;
+            }
         }
     }
 }
 
+void ng_asic_advance(NgAsic *a, u64 now)
+{
+    if (a->dpll_lock_at && now >= a->dpll_lock_at) {
+        advance(a, a->dpll_lock_at);
+        dpll_locked(a);
+    }
+    advance(a, now);
+}
+
 u64 ng_asic_next_event(const NgAsic *a)
 {
-    u64 best = ~(u64)0;
+    u64 best = a->dpll_lock_at ? a->dpll_lock_at : ~(u64)0;
     int n;
     for (n = 0; n < NG_TIMERS; n++) {
         const NgTimer *t = &a->timer[n];
-        u64 need, at;
+        u64 need, at, left;
         if (t->mode == 1 && (s32)t->counter >= 0) {
-            need = ((u64)t->counter + 1u) * a->cpu_hz;
-            need = need > t->frac ? need - t->frac : 0;
-            at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
-            if (at < best) {
-                best = at;
+            left = (u64)t->counter + 1u;
+        } else if (t->mode == 2 && (t->counter || t->reload)) {
+            left = (u64)t->counter + 1u;
+        } else {
+            continue;
+        }
+        left = left * ((u64)t->prescaler + 1u) - t->pre_left;
+        if (n == TIMER_SLOW) {
+            if (left > (u64)1 << 36) {
+                left = (u64)1 << 36;
             }
-            continue;
+            need = left * a->cpu_hz;
+            need = need > a->frame_frac ? need - a->frame_frac : 0;
+            at = a->now + (need + TIMER_SLOW_HZ - 1) / TIMER_SLOW_HZ;
+        } else {
+            at = a->now + left * bus_div(a) - t->frac;
         }
-        if (t->mode != 2 || !t->counter) {
-            continue;
-        }
-        need = (u64)t->counter * a->cpu_hz; /* in tick*cpu_hz units */
-        need = need > t->frac ? need - t->frac : 0;
-        at = a->now + (need + timer_hz(a, t) - 1) / timer_hz(a, t);
         if (at < best) {
             best = at;
         }
@@ -2490,53 +2549,175 @@ static void lcd_window(NgAsic *a, u32 v)
     }
 }
 
-/* RH-29 lcd.ldd uses the same D-series-compatible 3A/36/2A/2B/2C init
- * and an ID read (command 0x04) to pick 12-bit (ID high byte 0x83) or
- * 16-bit (0x29) mode. Without the ID the driver takes its unknown-panel
- * path and skips the 2B page-window parameters, so partial updates land in
- * the wrong rows. The stock QD panel is the 12-bit path: commands are
- * framed with +00 = 0x0928xxxx, parameter words with 0x0924xxxx, and a
- * column/page window is two 32-bit words produced from reversed
- * coordinates by the driver's nibble-swapped encoding. */
+/* RH-29 panel [ROM: lcd.ldd V4.60 0x50401F28-0x50402520]: MIPI-DCS-like
+ * commands 0x11 sleep out, 0x29 display on, 0x2A/0x2B columns/pages (first
+ * and last, big-endian), 0x2C write memory, 0x36 scan directions, 0x3A
+ * pixel format (3: 4:4:4, 5: 5:6:5), 0x04 identification and 0x09 status.
+ * The driver knows panels 0x29 (QD) and 0x83 by the first identification
+ * byte; only 0x83 mirrors window addresses when scan directions say so.
+ * Commands are framed with +00 = 0x0928xxxx, parameters with 0x0924xxxx
+ * (three 12-bit-packed bytes per word) or 0x092Cxxxx (four bytes), and
+ * pictures with 0x8924nnnn (two 16-bit pixels per word). */
 #define LCD_RH29_CMD    0x928u
 #define LCD_RH29_DATA   0x924u
-#define LCD_RH29_CASET  0x2Au
-#define LCD_RH29_PASET  0x2Bu
-#define LCD_RH29_RAMWR  0x2Cu
-#define LCD_RH29_ID     0x83u
+#define LCD_MODE_BYTE   0x92Cu
+#define DCS_READ_ID     0x04u
+#define DCS_STATUS      0x09u
+#define DCS_CASET       0x2Au
+#define DCS_PASET       0x2Bu
+#define DCS_RAMWR       0x2Cu
+#define DCS_MADCTL      0x36u
+#define DCS_COLMOD      0x3Au
+#define DCS_MY          0x80u
+#define DCS_MX          0x40u
+#define DCS_BOOSTER     0x80000000u
+#define DCS_IDLE        0x00080000u
+#define DCS_PARTIAL     0x00040000u
+#define DCS_AWAKE       0x00020000u
+#define DCS_NORMAL      0x00010000u
+#define DCS_INVERTED    0x00002000u
+#define DCS_SHOWN       0x00000400u
 
-static u32 rh29_lcd_rev(u32 word)
+static void dcs_reset(NgAsic *a)
 {
-    return ((word >> 8) & 0x0Fu) | (((word >> 16) & 0x0Fu) << 4);
+    a->lcd_madctl = 0;
+    a->lcd_colmod = 5u; /* [HYP] */
+    a->lcd_state = DCS_NORMAL;
 }
 
-static void rh29_lcd_window(NgAsic *a)
+static void dcs_command(NgAsic *a, u8 cmd)
 {
-    u32 rows = a->lcd_pixels / NG_LCD_COLS;
-    u32 rev_end = rh29_lcd_rev(a->lcd_win[0]);
-    u32 rev_start = a->lcd_win[1] & 0xFFu;
-    if (a->lcd_cmd == LCD_RH29_CASET) {
-        u32 x0 = (0xAFu - rev_start) & 0xFFu, x1 = (0xAFu - rev_end) & 0xFFu;
-        if (x1 >= NG_LCD_COLS) {
-            x1 = NG_LCD_COLS - 1;
-        }
-        if (x0 > x1) {
-            u32 t = x0; x0 = x1; x1 = t;
-        }
-        a->lcd_x0 = (u16)x0;
-        a->lcd_x1 = (u16)x1;
+    a->lcd_rh29 = 1;
+    a->lcd_cmd = cmd;
+    a->lcd_param = 0;
+    a->lcd_read_idx = 0;
+    switch (cmd) {
+    case 0x01:
+        dcs_reset(a);
+        break;
+    case 0x10:
+        a->lcd_state &= ~(DCS_AWAKE | DCS_BOOSTER);
+        break;
+    case 0x11:
+        a->lcd_state |= DCS_AWAKE | DCS_BOOSTER;
+        break;
+    case 0x12:
+        a->lcd_state = (a->lcd_state & ~DCS_NORMAL) | DCS_PARTIAL;
+        break;
+    case 0x13:
+        a->lcd_state = (a->lcd_state & ~DCS_PARTIAL) | DCS_NORMAL;
+        break;
+    case 0x20:
+        a->lcd_state &= ~DCS_INVERTED;
+        break;
+    case 0x21:
+        a->lcd_state |= DCS_INVERTED;
+        break;
+    case 0x28:
+        a->lcd_state &= ~DCS_SHOWN;
+        break;
+    case 0x29:
+        a->lcd_state |= DCS_SHOWN;
+        break;
+    case 0x38:
+        a->lcd_state &= ~DCS_IDLE;
+        break;
+    case 0x39:
+        a->lcd_state |= DCS_IDLE;
+        break;
+    case DCS_RAMWR:
+        a->lcd_x = a->lcd_x0;
+        a->lcd_y = a->lcd_y0;
+        break;
+    default:
+        break;
+    }
+}
+
+static void dcs_window(const NgAsic *a, u8 mirror, u32 n, u16 *first, u16 *last)
+{
+    const u8 *b = a->lcd_args;
+    int lo = (s16)(b[0] << 8 | b[1]), hi = (s16)(b[2] << 8 | b[3]);
+    if (model_hw(a)->lcd_id == 0x83u && (a->lcd_madctl & mirror)) {
+        const int t = (int)n - 1 - hi;
+        hi = (int)n - 1 - lo;
+        lo = t;
+    }
+    *first = (u16)(lo < 0 ? 0 : lo < (int)n ? lo : (int)n - 1);
+    *last = (u16)(hi < 0 ? 0 : hi < (int)n ? hi : (int)n - 1);
+}
+
+static void dcs_param(NgAsic *a, u8 v)
+{
+    if (a->lcd_param >= sizeof a->lcd_args) {
+        return;
+    }
+    a->lcd_args[a->lcd_param++] = v;
+    if (a->lcd_cmd == DCS_MADCTL && a->lcd_param == 1) {
+        a->lcd_madctl = v;
+    } else if (a->lcd_cmd == DCS_COLMOD && a->lcd_param == 1) {
+        a->lcd_colmod = v & 7u;
+    } else if (a->lcd_cmd == DCS_CASET && a->lcd_param == 4) {
+        dcs_window(a, DCS_MX, NG_LCD_COLS, &a->lcd_x0, &a->lcd_x1);
+    } else if (a->lcd_cmd == DCS_PASET && a->lcd_param == 4 && a->lcd_pixels) {
+        dcs_window(a, DCS_MY, a->lcd_pixels / NG_LCD_COLS, &a->lcd_y0, &a->lcd_y1);
+    }
+}
+
+static void lcd_put(NgAsic *a, u32 x, u32 y, u16 pixel)
+{
+    const u32 at = y * NG_LCD_COLS + x;
+    if (at < a->lcd_pixels) {
+        a->lcd_fb[at] = pixel;
+    }
+    if (a->lcd_x < a->lcd_x1) {
+        a->lcd_x++;
     } else {
-        u32 y0 = (0xCFu - rev_start) & 0xFFu;
-        u32 yend = (0xCFu - rev_end) & 0xFFu; /* one past the last row */
-        if (yend > rows) {
-            yend = rows;
+        a->lcd_x = a->lcd_x0;
+        a->lcd_y = (u16)(a->lcd_y < a->lcd_y1 ? a->lcd_y + 1 : a->lcd_y0);
+    }
+}
+
+static void dcs_data(NgAsic *a, u32 v)
+{
+    const u32 mode = LCD_CFG_MODE(a->lcd_cfg);
+    int i, n;
+    if (mode == LCD_MODE_CMD || mode == LCD_MODE_CMD + 8u) {
+        dcs_command(a, (u8)v);
+        return;
+    }
+    if (a->lcd_cmd == DCS_RAMWR) {
+        for (i = 0; i < 2 && a->lcd_fb && a->lcd_pixels; i++) {
+            const u32 p = (v >> (16 * i)) & 0xFFFFu;
+            u16 pix;
+            if (a->lcd_bits == 16) {
+                if (a->lcd_colmod == 3u) {
+                    const u32 r = p >> 8 & 15u, g = p >> 4 & 15u, b = p & 15u;
+                    pix = (u16)((r << 1 | r >> 3) << 11 | (g << 2 | g >> 2) << 5 | (b << 1 | b >> 3));
+                } else {
+                    pix = (u16)p; /* 5:6:5 from the guest */
+                }
+            } else {
+                pix = (u16)(p & 0x0FFFu);
+            }
+            {
+                const u32 x = a->lcd_madctl & DCS_MX ? a->lcd_x : NG_LCD_COLS - 1u - a->lcd_x;
+                const u32 y = a->lcd_madctl & DCS_MY ? a->lcd_y : a->lcd_pixels / NG_LCD_COLS - 1u - a->lcd_y;
+                lcd_put(a, x, y, pix);
+            }
         }
-        if (y0 >= yend) {
-            y0 = 0;
-            yend = rows;
-        }
-        a->lcd_y0 = (u16)y0;
-        a->lcd_y1 = (u16)(yend ? yend - 1u : 0u);
+        return;
+    }
+    n = 4;
+    if (mode != LCD_MODE_BYTE) {
+        n = 3;
+        v = (v & 0xFFFu) | (v >> 4 & 0xFFF000u);
+    }
+    if ((a->lcd_cfg & 0xFFFFu) + 1u < (u32)(a->lcd_param + n)) {
+        n = (int)(a->lcd_cfg & 0xFFFFu) + 1 - a->lcd_param;
+    }
+    for (i = 0; i < n; i++) {
+        dcs_param(a, (u8)(v >> (8 * i)));
     }
 }
 
@@ -2546,17 +2727,17 @@ static u32 lcd_read_data(NgAsic *a)
     if (a->lcd_read_idx < 0xFFu) {
         a->lcd_read_idx++;
     }
-    if (a->lcd_rh29 && a->lcd_cmd == 0x04u) {
-        static const u8 id[4] = { 0x00u, LCD_RH29_ID, 0x00u, 0x00u };
+    if (a->lcd_rh29 && a->lcd_cmd == DCS_READ_ID) {
+        static const u8 id_dummy[4] = { 0x00u, 0x00u, 0x00u, 0x00u };
+        u8 id[4];
+        memcpy(id, id_dummy, sizeof id);
+        id[1] = (u8)model_hw(a)->lcd_id;
         return idx < 4u ? id[idx] : 0xFFu;
     }
-    if (a->lcd_rh29 && a->lcd_cmd == 0x09u) {
+    if (a->lcd_rh29 && a->lcd_cmd == DCS_STATUS) {
         /* Panel status, read as five bytes; lcd.ldd drops the first and
-         * assembles the rest as a big-endian word. The driver treats a
-         * word without bits 0x20400 (or with any bit outside 0x1FC0,
-         * 0xC000003F, 0x2A400000 and 0x3F0000) as a panel change and
-         * resets the display every ~150 ms. Report a stable, ready panel:
-         * bits 0x400 (byte 1) and 0x20000 (byte 2). */
+         * assembles the rest as a big-endian word. Report a stable, ready
+         * panel with bits 0x20400, as the driver accepts. */
         static const u8 st[5] = { 0x00u, 0x00u, 0x02u, 0x04u, 0x00u };
         return idx < 5u ? st[idx] : 0u;
     }
@@ -2570,6 +2751,10 @@ static void lcd_data(NgAsic *a, u32 v)
     u32 mode;
     a->lcd_data = v;
     a->lcd_words++;
+    if (a->is_rh29) {
+        dcs_data(a, v);
+        return;
+    }
     if (a->lcd_cfg & LCD_CFG_PIXELS) {
         int i;
         for (i = 0; i < 2 && a->lcd_fb && a->lcd_pixels; i++) {
@@ -2587,18 +2772,6 @@ static void lcd_data(NgAsic *a, u32 v)
         return;
     }
     mode = LCD_CFG_MODE(a->lcd_cfg);
-    if (mode == LCD_RH29_CMD) {
-        a->lcd_rh29 = 1;
-        a->lcd_cmd = (u8)v;
-        a->lcd_param = 0;
-        a->lcd_win_n = 0;
-        a->lcd_read_idx = 0;
-        if (a->lcd_cmd == LCD_RH29_RAMWR) {
-            a->lcd_x = a->lcd_x0;
-            a->lcd_y = a->lcd_y0;
-        }
-        return;
-    }
     if (mode == LCD_MODE_CMD) {
         a->lcd_cmd = (u8)v;
         a->lcd_param = 0;
@@ -2609,18 +2782,6 @@ static void lcd_data(NgAsic *a, u32 v)
         }
         return;
     }
-    if (a->lcd_rh29 && mode == LCD_RH29_DATA) {
-        if (a->lcd_cmd == LCD_RH29_CASET || a->lcd_cmd == LCD_RH29_PASET) {
-            if (a->lcd_win_n < 2u) {
-                a->lcd_win[a->lcd_win_n] = v;
-            }
-            a->lcd_win_n++;
-            if (a->lcd_win_n == 2u) {
-                rh29_lcd_window(a);
-            }
-        }
-        return;
-    }
     if ((a->lcd_cmd == LCD_CASET || a->lcd_cmd == LCD_PASET) && a->lcd_param++ == 0) {
         lcd_window(a, v);
     }
@@ -2628,24 +2789,23 @@ static void lcd_data(NgAsic *a, u32 v)
 
 /* --- DMA controller ---------------------------------------------------- */
 
-/* [ROM] Seven channels (ekern refuses a channel above 6, 0x50324BD4) of
- * 16 words at 0x120300 + 0x40 * n; the kernel's accessors (0x50324B8C-
- * 0x50324CF8) reach +04 to +2C. For the LCD picture lcd.ldd programs
- * channel 1 as: +04 = 1, +08 = 0, +18 = 4, +1C = 0x20, +20 = 0x10121208
- * (the LCD data port), +24 = 0, +28 = 0x20, +14 = 0x0A000020 (SDRAM),
- * +10 = 0, +2C = 0x477F, then +08 = 2. 0x120060 holds 4 bits per channel,
- * cleared through +68 and set through +64 (0x50324D04).
- * [EXT] (MiSTer core) +08 = 2 starts, 0 stops; +14 source, +20
- * destination, +2C count: 32-bit words minus one towards the LCD port,
- * but bytes for the card port (0x10120624; card transfers are not
- * modelled yet). Addresses 0x10xxxxxx are the peripherals at 0x0Cxxxxxx.
- * [HYP] +18 / +24 are the source / destination step in bytes; when the
- * transfer ends +08 reads 0 and the channel's interrupt (bank 0 source
- * 6 + n, the kernel's DMA0-DMA6) is raised. */
+/* [ROM] Seven channels of 16 words at 0x120300 + 0x40 * n; 0x120060 holds
+ * 4 bits per channel choosing its peripheral (7 LCD, 2 card, F none;
+ * cleared through +68 and set through +64).  +04 bit 0 enables the channel,
+ * +08 bit 0 starts a free-running transfer and bit 1 one paced by its
+ * peripheral, +14/+20 source/destination, +18/+24 their steps, +1C/+28
+ * their widths in bits (8, 16, 32), +2C the number of narrower units minus
+ * one.  Addresses 0x10xxxxxx are the peripherals at 0x0Cxxxxxx.
+ * The QD's controller is a later one [DEV: dma4.txt]: addresses (+14, +20)
+ * drop bits 0-1, steps (+18, +24) count bits 2-5 as a signed number
+ * (-32..28), and its measured timings follow model.h. */
 static u32 dma_addr(u32 x)
 {
     return (x >> 28) == 1u ? x - 0x04000000u : x;
 }
+
+#define DMA_REQ_CARD 2u
+#define DMA_REQ_LCD  7u
 
 /* Whether DMA address x is the card's data port (+24 at 0x0C120600). */
 static int dma_card_port(u32 x)
@@ -2653,64 +2813,169 @@ static int dma_card_port(u32 x)
     return dma_addr(x) == NG_PERIPH_PA + MMC + 0x24u;
 }
 
-/* The 32-bit words channel ch moves. */
-static u32 dma_words(const NgAsic *a, int ch)
+static int dma_is_card(const u32 *r) { return dma_card_port(r[5]) || dma_card_port(r[8]); }
+
+static const NgModelHw *dma_hw(const NgAsic *a) { return model_hw(a); }
+
+/* Card bus clock from bits 7-10 of the clock control register [ROM][DEV]. */
+static u32 mmc_clk_hz(const NgAsic *a)
 {
-    const u32 *r = a->dma_reg[ch];
-    if (dma_card_port(r[5]) || dma_card_port(r[8])) {
-        return (r[11] + 1u + 3u) / 4u; /* bytes minus one */
+    if (a->clock & 0x00000100u) {
+        return SYSCLK_HZ / (a->clock & 0x00000200u ? 180u : 144u);
     }
-    return r[11] + 1u;
+    return a->clock & 0x00000080u ? SYSCLK_HZ / 3u : SYSCLK_HZ;
 }
 
-/* The CPU cycles channel ch takes to move what it was set up for: a card
- * transfer is held to the card's bus (MMC_CLK_HZ), anything else moves at
- * DMA_WORD_NS a word. */
+static int dma_requested(const NgAsic *a, int ch)
+{
+    const u32 *r = a->dma_reg[ch];
+    switch (a->dma_cfg >> (4 * ch) & 15u) {
+    case DMA_REQ_LCD:
+        return 1;
+    case DMA_REQ_CARD:
+        return (dma_card_port(r[5]) && ng_mmc_data_ready(&a->mmc, NG_MMC_READ)) ||
+               (dma_card_port(r[8]) && ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE));
+    default:
+        return 0;
+    }
+}
+
+/* A side's width in bytes; anything but 8 and 16 bits is a word. */
+static u32 dma_width(u32 bits)
+{
+    return bits == 8u ? 1u : bits == 0x10u ? 2u : 4u;
+}
+
+/* Units in each group: one access to the wider side. */
+static u32 dma_group(const u32 *r)
+{
+    u32 src = dma_width(r[7]), dst = dma_width(r[10]);
+    return src > dst ? src / dst : dst / src;
+}
+
+/* Step added to an address, in bytes. */
+static u32 dma_step(const NgAsic *a, u32 v)
+{
+    return dma_hw(a)->dma.later ? ((v & 0x3Cu) ^ 0x20u) - 0x20u : v & ~3u;
+}
+
+static u32 bus_time(NgBusTime t, u32 div) { return t.ticks * div + t.cycles; }
+
+/* CPU cycles one group takes, from the measured per-model timings. */
+static u32 dma_group_cycles(const NgAsic *a, int ch)
+{
+    const NgDmaSpeed *speed = &dma_hw(a)->dma;
+    const u32 *r = a->dma_reg[ch];
+    u32 src = dma_addr(r[5]), dst = dma_addr(r[8]), div = bus_div(a), cyc,
+        more = dma_group(r) - 1u;
+    const int from_flash = src < 0x08000000u;
+    if (dst == NG_PERIPH_PA + LCD_IF + 8u) {
+        return (speed->lcd + (14u + div - 1u) / div) * div;
+    }
+    cyc = bus_time(speed->word, div);
+    if (src >> 24 == 0x0Au && dst >> 24 == 0x0Au) {
+        cyc += !((src ^ dst) & 0x00C00000u) && (src ^ dst) & 0x003FFC00u ? speed->row : 0u;
+    } else if (from_flash) {
+        cyc += speed->flash;
+    }
+    if (dma_width(r[7]) < dma_width(r[10])) {
+        const u32 step = dma_step(a, r[6]);
+        u32 far = 1u;
+        if (speed->later && step != 4u) {
+            far = step == 8u ? 2u : 3u;
+        }
+        return cyc + more * far * bus_time(from_flash ? speed->flash_read : speed->read, div);
+    }
+    return cyc + more * bus_time(speed->write, div);
+}
+
+/* The CPU cycles until channel ch has moved all of its transfer. */
 static u64 dma_cycles(const NgAsic *a, int ch)
 {
     const u32 *r = a->dma_reg[ch];
-    u64 words = dma_words(a, ch), ns = words * DMA_WORD_NS * a->cpu_hz / 1000000000u;
-    if (dma_card_port(r[5]) || dma_card_port(r[8])) {
-        u64 bits = (u64)(r[11] + 1u) * 8u + MMC_BLK_BITS;
-        u64 card = (bits * a->cpu_hz + MMC_CLK_HZ - 1u) / MMC_CLK_HZ;
-        return card > ns ? card : ns;
+    u32 n = dma_group(r);
+    if (dma_is_card(r)) {
+        u64 bus = ((u64)r[11] + 1u) * 8u * a->cpu_hz / mmc_clk_hz(a);
+        u64 own = ((u64)r[11] + 1u) * 104u * a->cpu_hz / 10u / SYSCLK_HZ;
+        return bus > own ? bus : own;
     }
-    return ns;
+    return ((u64)r[11] + n) / n * dma_group_cycles(a, ch);
+}
+
+/* Moves one group of at most left units. */
+static u32 dma_move(NgAsic *a, u32 *r, u32 left)
+{
+    u32 sw = dma_width(r[7]), dw = dma_width(r[10]), n = dma_group(r), i, w = 0;
+    u32 unit = (sw < dw ? sw : dw) * 8u, mask = unit == 32u ? 0xFFFFFFFFu : (1u << unit) - 1u;
+    int cyc = 0;
+    if (n > left) {
+        n = left;
+    }
+    for (i = 0; i < n; i++) {
+        if (sw < dw || !i) {
+            u32 v = ng_bus_read(a->bus, dma_addr(r[5]), (int)sw, &cyc);
+            w |= sw < dw ? (v & mask) << (unit * i) : v;
+            r[5] += dma_step(a, r[6]);
+        }
+        if (sw >= dw || i + 1u == n) {
+            u32 dst = dma_addr(r[8]);
+            u32 v = sw > dw ? w >> (unit * i) & mask : w;
+            ng_bus_write(a->bus, dst, v, dst >= NG_PERIPH_PA ? (int)dw : 4, &cyc);
+            r[8] += dma_step(a, r[9]);
+        }
+    }
+    r[11] -= n;
+    return n;
+}
+
+static void dma_progress(NgAsic *a, int ch)
+{
+    u32 *r = a->dma_reg[ch];
+    u64 now = a->cpu->cycles;
+    u32 n = dma_group(r);
+    if (!a->dma_done_at[ch] || dma_is_card(r)) {
+        return;
+    }
+    while (r[11] + 1u > n && a->dma_group_at[ch] + a->dma_group_cyc[ch] <= now) {
+        a->dma_group_at[ch] += a->dma_group_cyc[ch];
+        dma_move(a, r, n);
+    }
 }
 
 static void dma_finish(NgAsic *a, int ch)
 {
     u32 *r = a->dma_reg[ch];
-    u32 src = r[5], dst = r[8], n = dma_words(a, ch), i;
-    int cyc = 0;
-    if ((dma_card_port(src) && !ng_mmc_data_ready(&a->mmc, NG_MMC_READ)) ||
-        (dma_card_port(dst) && !ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE))) {
-        /* [HYP] The card paces the channel: nothing moves until it has
-         * data for the port, or takes data, after its command. */
-        a->dma_card_wait[ch] = 1;
+    if (dma_is_card(r)) {
+        u32 src = r[5], dst = r[8], n = (r[11] + 1u + 3u) / 4u, i;
+        int cyc = 0;
+        if ((dma_card_port(src) && !ng_mmc_data_ready(&a->mmc, NG_MMC_READ)) ||
+            (dma_card_port(dst) && !ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE))) {
+            a->dma_card_wait[ch] = 1;
+            a->dma_done_at[ch] = 0;
+            return;
+        }
         a->dma_done_at[ch] = 0;
-        return;
-    }
-    a->dma_done_at[ch] = 0;
-    for (i = 0; i < n; i++) {
-        u32 w = ng_bus_read(a->bus, dma_addr(src), 4, &cyc);
-        ng_bus_write(a->bus, dma_addr(dst), w, 4, &cyc);
-        src += r[6];
-        dst += r[9];
+        for (i = 0; i < n; i++) {
+            u32 w = ng_bus_read(a->bus, dma_addr(src), 4, &cyc);
+            ng_bus_write(a->bus, dma_addr(dst), w, 4, &cyc);
+            src += dma_step(a, r[6]);
+            dst += dma_step(a, r[9]);
+        }
+    } else {
+        u32 left = r[11] + 1u;
+        a->dma_done_at[ch] = 0;
+        while (left) {
+            left -= dma_move(a, r, left);
+        }
     }
     r[2] = 0;
-    /* [DEV] after a transfer the source reads its end (the LCD channel
-     * 0x0A002540 after 27 lines from 0x0A000020, the card's 0x200 on) and
-     * the count 0xFFFFF, counted down through 0 in 20 bits; [HYP] for
-     * other channels. */
-    r[5] = src;
-    r[8] = dst;
+    /* [DEV] after a transfer the count reads 0xFFFFF (20 bits); the
+     * addresses have reached their ends. */
     r[11] = 0xFFFFFu;
     ng_asic_set_source(a, DMA_SRC0 + ch, 1);
 }
 
-/* Restarts the channels waiting for the card once it has data for the
- * port or takes data. */
+/* Restarts channels waiting for their peripheral. */
 static void dma_card_wake(NgAsic *a)
 {
     int ch;
@@ -2718,26 +2983,58 @@ static void dma_card_wake(NgAsic *a)
         const u32 *r = a->dma_reg[ch];
         if (a->dma_card_wait[ch] &&
             ((dma_card_port(r[5]) && ng_mmc_data_ready(&a->mmc, NG_MMC_READ)) ||
-             (dma_card_port(r[8]) && ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE)))) {
+             (dma_card_port(r[8]) && ng_mmc_data_ready(&a->mmc, NG_MMC_WRITE)) ||
+             dma_requested(a, ch))) {
             u64 t = a->now > a->cpu->cycles ? a->now : a->cpu->cycles;
             a->dma_card_wait[ch] = 0;
+            a->dma_group_at[ch] = t;
+            a->dma_group_cyc[ch] = dma_group_cycles(a, ch);
             a->dma_done_at[ch] = t + 1u + dma_cycles(a, ch);
         }
     }
 }
 
+static u32 dma_read(NgAsic *a, u32 off)
+{
+    int ch = (int)(off / DMA_STEP), reg = (int)((off % DMA_STEP) >> 2);
+    /* [DEV] read on a phone, every channel: +00 0x1B, +1C and +28 read
+     * 0xFFFFFFFF, and +34..+3C too. */
+    if (reg == 0) {
+        return 0x1Bu;
+    }
+    if (reg == 7 || reg == 10 || reg >= 13) {
+        return 0xFFFFFFFFu;
+    }
+    dma_progress(a, ch);
+    return a->dma_reg[ch][reg];
+}
+
 static void dma_write(NgAsic *a, u32 off, u32 v)
 {
     int ch = (int)(off / DMA_STEP), reg = (int)((off % DMA_STEP) >> 2);
-    a->dma_reg[ch][reg] = v;
-    if (reg != 2) {
+    u32 *r = a->dma_reg[ch];
+    if (reg == 1) {
+        r[1] = v & 1u; /* [DEV] 3 reads back as 1, 2 as 0 */
         return;
     }
+    if (!r[1]) {
+        return;
+    }
+    if (reg != 2) {
+        /* [DEV] on the RH-29 addresses drop bits 0 and 1. */
+        r[reg] = (reg == 5 || reg == 8) && dma_hw(a)->dma.later ? v & ~3u : v;
+        return;
+    }
+    dma_progress(a, ch);
     a->dma_card_wait[ch] = 0;
-    if (v == 2u) {
+    a->dma_done_at[ch] = 0;
+    r[2] = v & 3u; /* [DEV] 4 starts nothing and 5 is as good as 1 */
+    if (r[2] == 1u || (r[2] && dma_requested(a, ch))) {
+        a->dma_group_at[ch] = a->cpu->cycles;
+        a->dma_group_cyc[ch] = dma_group_cycles(a, ch);
         a->dma_done_at[ch] = a->cpu->cycles + 1u + dma_cycles(a, ch);
-    } else if (v == 0u) {
-        a->dma_done_at[ch] = 0;
+    } else if (r[2]) {
+        a->dma_card_wait[ch] = 1;
     }
 }
 
@@ -2755,12 +3052,51 @@ static int memctl_known(u32 off)
            off == 0x40 || off == 0x44 || off == 0x50;
 }
 
+#define MEMCTL_RUN 0x40u  /* +04: [HYP] the SDRAM clock's delay line runs */
+#define MEMCTL_CMD 0x800u /* +04: bits 10-11 take the SDRAM's commands */
+
+/* [DEV] Status words: +0C, +2C and +4C differ between models; +3C is
+ * 0x001FF5FF; +48, +5C, +6C and +7C mirror +08, +1C, +2C and +3C. */
+static u32 memctl_other(const NgAsic *a, u32 off)
+{
+    const NgModelHw *hw = model_hw(a);
+    switch (off) {
+    case 0x0C:
+        return hw->memctl[0] | (a->memctl[1] & MEMCTL_CMD);
+    case 0x2C:
+    case 0x6C:
+        return hw->memctl[1];
+    case 0x3C:
+    case 0x7C:
+        return 0x001FF5FFu;
+    case 0x4C:
+        return hw->memctl[2];
+    case 0x48:
+        return a->memctl[0x08 >> 2];
+    case 0x5C:
+        return a->memctl[0x1C >> 2];
+    default:
+        return 0;
+    }
+}
+
 static u32 memctl_read(void *ctx, u32 off, int size)
 {
     NgAsic *a = (NgAsic *)ctx;
+    if (size == 4 && !(off & 3) && off < 0x80 && !memctl_known(off)) {
+        return memctl_other(a, off);
+    }
     if (size != 4 || (off & 3) || !memctl_known(off)) {
         ng_bus_unhandled(a->bus, "memctl", NG_MEMCTL_PA + off, 0, size, 0);
         return 0;
+    }
+    /* [DEV] a running phone reads 0x70371040: the low half is a status,
+     * bit 11 set while +04 bit 6 is. */
+    if (off == 0x00) {
+        return (a->memctl[0] & 0xFFFF0000u) | 0x1040u | (a->memctl[1] & MEMCTL_RUN ? 0x800u : 0);
+    }
+    if (off >= 0x14 && off <= 0x1C) {
+        return a->memctl[off >> 2] & ~0x71000000u;
     }
     return a->memctl[off >> 2];
 }
@@ -2792,8 +3128,8 @@ static u32 periph_read(void *ctx, u32 off, int size)
         }
     }
     if (size == 4 && !(off & 3)) {
-        if (off == 0x120014 || off == 0x120018) {
-            return a->clock[(off - 0x120014) >> 2];
+        if (off >= 0x120010 && off <= 0x12001C) {
+            return a->clock; /* +10 and +1C read the same as the pair [DEV] */
         }
         if (off == 0x120004) {
             return a->clk_ctrl;
@@ -2812,11 +3148,29 @@ static u32 periph_read(void *ctx, u32 off, int size)
         if (off == 0x120020) {
             return a->clk_ack;
         }
+        if (off == 0x120024) {
+            return 1;
+        }
+        if (off == 0x120028 || off == 0x12002C) {
+            return 0xFFFFFFFFu;
+        }
+        if (off == 0x120030 || off == 0x12003C) {
+            return 0x0Bu;
+        }
         if (off == 0x120034) {
             return a->clk_34;
         }
         if (off == 0x120038) {
             return a->clk_38;
+        }
+        if (off == GPIO && a->is_rh29) {
+            return 0xF0u; /* [DEV]; an identification [HYP] */
+        }
+        if (off == GPIO + 0x08 && a->is_rh29) {
+            return a->gpio_out;
+        }
+        if ((off == GPIO + 0x0C || off == GPIO + 0x10) && a->is_rh29) {
+            return 0x0001000Fu; /* [DEV] both, meaning unknown */
         }
         if (off == GPIO + 0x04) {
             return gpio_levels(a);
@@ -2832,11 +3186,11 @@ static u32 periph_read(void *ctx, u32 off, int size)
             mmc_lines(a);
             return v;
         }
-        if (off == DMA_CFG) {
-            return a->dma_cfg;
+        if (off == DMA_CFG || off == DMA_CFG + 4 || off == DMA_CFG + 8) {
+            return a->dma_cfg; /* [DEV] set and clear read the value too */
         }
         if (off >= DMA_BASE && off < DMA_BASE + NG_DMA_CHANNELS * DMA_STEP) {
-            return a->dma_reg[(off - DMA_BASE) / DMA_STEP][((off - DMA_BASE) % DMA_STEP) >> 2];
+            return dma_read(a, off - DMA_BASE);
         }
         if (off == LCD_IF) {
             return a->lcd_cfg;
@@ -2892,6 +3246,15 @@ static u32 periph_read(void *ctx, u32 off, int size)
             NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
             u32 r = (off - TIMER_BASE) % TIMER_STEP;
             ng_asic_advance(a, a->cpu->cycles);
+            if (t == &a->timer[TIMER_SLOW]) {
+                a->cpu->insn_cycles += slow_read_cycles(a);
+            }
+            if (r == 0x00) {
+                return 0x64; /* [DEV] all six; [HYP] an identification */
+            }
+            if (r == 0x14 || r == 0x1C) {
+                return 0xFFFFFFFFu; /* [DEV] all six */
+            }
             if (r == 0x04) {
                 return t->mode;
             }
@@ -2909,14 +3272,21 @@ static u32 periph_read(void *ctx, u32 off, int size)
             }
         }
     }
+    /* A halfword read of a timer register gives that half of the word. */
+    if (size == 2 && off >= TIMER_BASE && off < TIMER_BASE + NG_TIMERS * TIMER_STEP) {
+        u32 base = off & ~3u;
+        return (periph_read(ctx, base - (NG_REGS_PA - NG_PERIPH_PA), 4) >> ((off & 2u) * 8u)) & 0xFFFFu;
+    }
     if (size == 2 && off == 0x150004) {
         return a->reg_150004;
     }
     if ((size == 2 || size == 4) && (i = dpll_index(off)) >= 0) {
-        return a->dpll[i];
+        ng_asic_advance(a, a->cpu->cycles);
+        /* [DEV] bit 1 reads as set in all three DPLLs, even in bypass. */
+        return a->dpll[i] | 2u;
     }
     if (size == 2 && off == CHIP_REV) {
-        return CHIP_REV_VALUE;
+        return model_hw(a)->chip_rev;
     }
     if (size == 2 && off == CLKMODE) {
         return a->clkmode;
@@ -3112,6 +3482,8 @@ static int rom_hle(ArmCpu *c, void *ctx, u32 off)
     case 0xCF4u:
         c->r[0] = 1u; /* record is valid */
         break;
+    case 0x908u:
+        break; /* RH-29 cipher key loading; not needed by the HLE */
     default:
         ng_log(NG_LOG_INFO,
                "on-chip ROM: entry +%03X called (lr %08X) - returning 1 [HYP]",
@@ -3240,7 +3612,14 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
     }
     if (size == 4 && !(off & 3)) {
         if (off == 0x120014 || off == 0x120018) {
-            a->clock[(off - 0x120014) >> 2] = v;
+            /* [DEV] one pair: +14 sets bits, +18 clears them. */
+            ng_asic_advance(a, a->cpu->cycles);
+            if (off == 0x120014) {
+                a->clock |= v;
+            } else {
+                a->clock &= ~v;
+            }
+            clocks_changed(a, a->cpu_hz);
             return;
         }
         if (off == 0x120004) {
@@ -3359,19 +3738,30 @@ static void periph_write(void *ctx, u32 off, u32 v, int size)
             NgTimer *t = &a->timer[(off - TIMER_BASE) / TIMER_STEP];
             ng_asic_advance(a, a->cpu->cycles);
             switch ((off - TIMER_BASE) % TIMER_STEP) {
+            /* [DEV] the mode is 2 bits, the prescaler 12 */
             case 0x04:
-                t->mode = v;
+                t->mode = v & 3u;
                 t->frac = 0;
+                if (t->mode == 1 && (s32)t->counter >= 0) {
+                    timer_serve(a, (int)(t - a->timer), 0);
+                }
                 return;
             case 0x08:
-                t->served = v;
+                if (t->mode == 2 || (t->mode != 1 && (v & 1u))) {
+                    timer_serve(a, (int)(t - a->timer), (int)(v & 1u));
+                }
                 return;
             case 0x0C:
-                t->prescaler = v;
+                t->prescaler = v & 0xFFFu;
+                t->pre_left = 0;
                 return;
             case 0x10:
                 t->counter = v;
+                if (t->mode) {
+                    timer_serve(a, (int)(t - a->timer), 0); /* [DEV] only while it runs */
+                }
                 t->frac = 0;
+                t->pre_left = 0;
                 return;
             case 0x18:
                 t->reload = v;
@@ -3600,20 +3990,33 @@ void ng_asic_reset(NgAsic *a)
     a->cpu = cpu;
     a->lcd_fb = fb;
     a->lcd_pixels = pixels;
+    a->lcd_bits = is_rh29 ? 16 : 12;
     /* [HYP] the panel's window is the whole screen until set */
     a->lcd_x1 = NG_LCD_COLS - 1;
     a->lcd_y1 = (u16)(pixels ? pixels / NG_LCD_COLS - 1 : 0);
+    a->lcd_colmod = 5u;
+    a->lcd_state = 0x00010000u; /* DCS normal mode */
+    /* [DEV] a running phone reads 0x2A118480 at stock; QD firmware clears
+     * bit 15 for its /3 bus divider (0x2A110480). */
+    a->clock = 0x2A118480u;
     a->cpu_hz = SYSCLK_HZ;
-    arm_set_clock(cpu, SYSCLK_HZ);
+    arm_set_clock(cpu, bus_div(a));
     a->now = cpu->cycles;
-    a->sbus_regs[NG_SBUS_ID_REG] = NG_SBUS_ID;
-    a->sbus_regs[0x85] = 0x0004u; /* [DEV] Zocus, as a phone reads them */
-    a->sbus_regs[0x8E] = 0x8B64u;
-    a->sbus_regs[0x97] = 0x7F00u;
+    {
+        const NgModelHw *hw = model_hw(a);
+        a->plain[plain_find(0x14F000, 2)] = hw->pins;
+        a->sbus_regs[NG_SBUS_ID_REG] = hw->zocus_id;
+        a->sbus_regs[0x85] = 0x0004u; /* [DEV] Zocus, as a phone reads them */
+        a->sbus_regs[0x8E] = 0x8B64u;
+        a->sbus_regs[0x97] = hw->zocus_97;
+        a->genio_in[0] = hw->genio[0]; /* idle levels read on a phone [DEV] */
+        a->genio_in[1] = hw->genio[1];
+        a->gpio_in = hw->gpio_in;
+    }
+    a->memctl[0x1C >> 2] = 0x00202112u; /* empty chip select [DEV] */
+    a->dma_cfg = 0x97643200u; /* [DEV] phone reset value */
     a->sbus_cmd = SBUS_DONE;
     a->frame_reload = a->frame_count = FRAME_RELOAD_RESET;
-    a->genio_in[0] = 0x3C56u; /* idle levels read on a phone [DEV] */
-    a->genio_in[1] = 0x119Fu;
     ng_simcard_init(&a->sim, NULL, NULL);
     ng_mmc_reset(&a->mmc);
     if (a->is_rh29) {
@@ -3638,29 +4041,50 @@ void ng_asic_set_rtc_time(NgAsic *a, u64 seconds_of_day)
     a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE;
 }
 
+static int slow_ticks(const NgAsic *a, int write)
+{
+    const u32 div = bus_div(a);
+    if (a->dpll[DPLL_CPU] & 0x60u) { /* it divides its reference */
+        return write ? SLOW_DIV_W(div) : SLOW_DIV_R(div);
+    }
+    return write ? SLOW_W(div) : SLOW_R(div);
+}
+
 /* NgIoTicks for the register part of the window. */
 static int regs_ticks(void *ctx, u32 off, int write)
 {
+    const NgAsic *a = (const NgAsic *)ctx;
     u32 pa = NG_REGS_PA + off;
-    int t;
-    (void)ctx;
     if (pa < 0x0C130000u) {
-        t = TICKS_REGS_R;
-    } else if ((pa & ~0xFFFu) == 0x0C14B000u) {
-        t = TICKS_CHIPREV;
-    } else {
-        t = TICKS_SLOW_R;
+        return write ? TICKS_REGS_R - TICKS_WRITE_LESS : TICKS_REGS_R;
     }
-    return write ? t - TICKS_WRITE_LESS : t;
+    if (!write && (pa & ~0xFFFu) == 0x0C14B000u) {
+        return CHIPREV_R(bus_div(a));
+    }
+    return slow_ticks(a, write);
 }
 
-static void map_ticks(NgRegion *r, int rd, int wr, NgIoTicks fn)
+static int slow_io_ticks(void *ctx, u32 off, int write)
+{
+    (void)off;
+    return slow_ticks((const NgAsic *)ctx, write);
+}
+
+static int mdi_io_ticks(void *ctx, u32 off, int write)
+{
+    const NgAsic *a = (const NgAsic *)ctx;
+    (void)off;
+    return write ? slow_ticks(a, 1) : MDI_R(bus_div(a));
+}
+
+static void map_ticks(NgRegion *r, int rd, int wr, NgIoTicks fn, void *ctx)
 {
     if (r) {
         r->kind = NG_MEM_TICKS;
         r->cost_n = rd;
         r->cost_s = wr;
         r->io_ticks = fn;
+        r->io_ctx = ctx;
     }
 }
 
@@ -3672,20 +4096,20 @@ void ng_asic_init(NgAsic *a, NgBus *bus, ArmCpu *cpu)
     cpu->rom_hle_ctx = a;
     a->sbus_regs[UEM_RTC_SET] = UEM_RTC_SET_VALUE; /* power-on, see UEM_RTC_SET */
     map_ticks(ng_bus_map_io(bus, "onchip", NG_ISRAM_PA, NG_ISRAM_SIZE, onchip_read, onchip_write, a, 0, 0),
-              TICKS_ISRAM_R, TICKS_ISRAM_W, NULL);
+              TICKS_ISRAM_R, TICKS_ISRAM_W, NULL, a);
     ng_bus_map_io(bus, "memctl", NG_MEMCTL_PA, NG_MEMCTL_SIZE, memctl_read, memctl_write, a,
                   MEMCTL_COST, MEMCTL_COST);
     map_ticks(ng_bus_map_io(bus, "trace", NG_TRACE_PA, NG_TRACE_SIZE, trace_read, trace_write, a, 0, 0),
-              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL);
+              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL, a);
     map_ticks(ng_bus_map_io(bus, "dbgport", NG_DBGPORT_PA, NG_DBGPORT_SIZE, dbgport_read, dbgport_write, a, 0, 0),
-              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL);
+              TICKS_PORT, TICKS_PORT - TICKS_WRITE_LESS, NULL, a);
     map_ticks(ng_bus_map(bus, "dspmem", NG_DSPMEM_PA, NG_DSPMEM_SIZE, a->dspmem, 1, 0, 0),
-              TICKS_SLOW_R, TICKS_SLOW_R - TICKS_WRITE_LESS, NULL);
+              0, 0, slow_io_ticks, a);
     map_ticks(ng_bus_map(bus, "mdi", NG_MDI_PA, NG_MDI_SIZE, a->mdi, 1, 0, 0),
-              TICKS_SLOW_R, TICKS_SLOW_R - TICKS_WRITE_LESS, NULL);
+              0, 0, mdi_io_ticks, a);
     map_ticks(ng_bus_map_io(bus, "asic", NG_REGS_PA, NG_PERIPH_PA + NG_PERIPH_SIZE - NG_REGS_PA, periph_read,
                             periph_write, a, 0, 0),
-              0, 0, regs_ticks);
+              0, 0, regs_ticks, a);
     ng_asic_reset(a);
 }
 

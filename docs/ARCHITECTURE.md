@@ -18,15 +18,15 @@ What has to be emulated is the hardware the ROM talks to:
 | --- | --- |
 | ARM920T core (ARMv4T, ARM + Thumb) | Done, unit-tested |
 | CP15: MMU, 64-entry I/D TLBs, lockdown, FCSE, wait-for-interrupt | Done, unit-tested |
-| Instruction timing (ARM9TDMI pipeline, load-use interlocks, memory stalls) | Done; `[TRM]`/upstream `[DEV]`/`[CAL]` values |
-| I/D caches (16 KB I / 8 KB D, 2-way, 16-byte lines) and 16-entry write buffer | Timing model ported from upstream; tags only |
-| SDRAM, flash and peripheral-bus timing | Done; RH-29 constants in `machine.c`/`asic.c` |
+| Instruction timing (ARM9TDMI pipeline, load-use interlocks, memory stalls) | Done; `[TRM]` values and measured upstream `[DEV]` values in `timing.h` |
+| I/D caches (16 KB I / 8 KB D, 2-way, 16-byte lines) and 16-entry write buffer | Full line contents with write-back/clean/invalidate, SMC prefetch-ahead and DMA coherency; timing from upstream `[DEV]` measurements |
+| SDRAM, flash and peripheral-bus timing | Done; per-model table in `model.c`, QD clock divider and measured line-fill/uncached costs |
 | Nokia ASIC: interrupts, timers, DMA, clocks/DPLL, memory controller, GPIO | Modelled from ROM and schematic; strict-mode stops on unknown registers |
-| LCD controller, 176x208, 12-bit | Done; RH-29 panel ID and 2A/2B/2C protocol |
+| LCD controller, 176x208 | Done; RH-29 RGB565 panel ID `0x29`, generic DCS windows/scan/pixel format and status protocol |
 | Keypad | Done; RH-29 `ekeyb` layout 3 D/E matrix |
 | MMC controller/card, ECP tokens, hot swap | Done |
 | Audio (UPP_WD2 MDI to UEM DAC, stand-in tones/PCM/cell) | Done; no separate ADSP on RH-29 |
-| UEM watchdog, power key, Zocus/battery fixed values | Done/stand-ins |
+| UEM watchdog, power key, Zocus/battery fixed values | Done/stand-ins; per-model QD/NEM-4 register tables |
 | SIM card and simulated GSM cell | Test card (or empty holder with `--no-sim`) + simulated cell |
 | Bluetooth LRB-4/MBT8016 | Stand-in only |
 | FM, USB, infrared | Absent on RH-29; no devices instantiated |
@@ -41,15 +41,19 @@ answered with zero.
 ## Source layout
 
 ```
-src/core/        emulation core: portable C99, no SDL, no OS headers
-  arm920t.*      CPU state, modes, exceptions, memory path, run loop
-  arm_exec.c     ARM instruction set (table decoder + fast paths)
+src/core/        emulation core: portable C99, no SDL; arm_jit_mem.c is the
+                 only file that asks the OS for executable memory
+  arm920t.*      CPU state, modes, exceptions, memory path, cache/TLB integration, run loop
+  arm_exec.c     ARM instruction set (table decoder + interpreter fast paths)
   thumb_exec.c   Thumb instruction set (32 specialised decoders)
+  arm_block.c    JIT front end: decoded/timed blocks per I-cache line
+  arm_jit_*.c/h  x86-64/AArch64 JIT emitter, block maker and memory tables
   alu.h          barrel shifter, flags, condition codes
   cp15.c         system control coprocessor, MMU, TLBs
-  timing.h       cycle costs, each tagged [TRM] or [CAL]
+  timing.h       cycle costs, each tagged [TRM] or [DEV]
+  model.*        per-model NEM-4/RH-29 flash, clock, DMA, panel, ADC and register facts
   bus.*          physical address space, wait states, region timing, fault capture
-  machine.*      the RH-29 machine: memory map, device wiring, reset/hotswap
+  machine.*      the machine: memory map, device wiring, native PMM first boot, reset/hotswap
   asic.*         Nokia ASIC: INTC, timers, DMA, DPLL, UEM, LCD, keypad, MMC port,
                  SIM UART, audio MDI stand-ins, Bluetooth stand-in, GPIO
   flash.*        two-bank RH-29 flash, AMD/Samsung command interface, erase/program
@@ -96,45 +100,48 @@ a run is deterministic for the same inputs.
 
 CPU clock and memory timing follow the guest registers:
 
-- ARM MCU clock comes from the DPLL (26 MHz reference up to 104 MHz);
-  `arm_set_clock()` follows DPLL writes and reset.
+- ARM MCU clock comes from the DPLL (26 MHz reference up to 104 MHz, with
+  the measured 11/24 us lock delay); the peripheral bus and timers 0-4 run
+  at CPU clock / (bits 15-19 of the 0x120014/+18 clock pair + 1), which is
+  /3 on the QD (`0x2A118480` reset value).
 - SDRAM/flash/peripheral bus costs are selected by region kind:
-  `NG_MEM_SDRAM`, `NG_MEM_FLASH`, `NG_MEM_TICKS` (26 MHz tick model for the
-  ASIC window) and generic costs.
-- Cache tags are 16 KB I / 8 KB D, 2-way, 16-byte lines. The D-cache is
-  write-back, allocating on reads only; the write buffer has 16 entries;
-  SDRAM row changes add cost. Cache maintenance and page-table walks are
-  charged through `arm_cache_op()`/`arm_walk_cost()`.
-- Caches hold tags only (no data), so memory always returns the newest data
-  and timing never changes functional results.
+  `NG_MEM_SDRAM`, `NG_MEM_FLASH` (per-model `fill`/`ifill` and uncached
+  costs), `NG_MEM_TICKS` (bus-clock tick model for the ASIC window) and
+  generic costs.
+- Caches are 16 KB I / 8 KB D, 2-way, 16-byte lines, and hold their line
+  contents. The D-cache is write-back, allocating on reads only; dirty
+  lines write back on eviction or clean, stores become visible after a
+  clean/eviction, and DMA/self-modifying-code coherency follows the same
+  line state. The write buffer has 16 entries; SDRAM row changes add cost.
+  CP15 cache maintenance, TLB victim cycling and page-table walks are part
+  of the cycle accounting.
 
 The PHY/serial/GPIO/SIM/MMC/LCD/audio paths advance through ASIC events
 and cycle-stamped counters; see `docs/ACCURACY.md` and
 `docs/HARDWARE.md` for constants and provenance.
 
-## CPU interpreter and speed
+## CPU engines: JIT and interpreter
 
-The CPU is a plain portable C99 interpreter. Speed comes from shortcuts that
-preserve results, data and cycles:
+The CPU has two engines that produce the same guest state in the same cycle:
 
-- `arm_handler[4096]` table decoder with specialised data-processing
-  handlers (`dp_fn[64]`), and 32 specialised Thumb decoders.
-- `ready_max` short-circuit for load-use interlocks.
-- Per-1 KB-page fast translation cache (`ArmFastPage`) holding physical
-  page, host pointer, region kind/cost/attr and cache attributes. A TLB hit
-  has no side effects, so reuse is exact; misses and faults take the full
-  path.
-- `NgBus.gen` invalidates remembered pages only when a translation,
-  mapping, flash command or CP15 state could change; targeted TLB refill
-  drops only affected pages; a 16-entry TLB lookup hint avoids full scans.
-- Straight-line ARM/Thumb fast loops chain non-branching instructions,
-  with out-of-line helpers for MUL/MLA/MULL, LDM/STM, halfword and
-  register-offset transfers.
-- Idle loop: ENOS's INTC polling loop is recognised as `idle_pc` and
-  fast-forwarded like WFI while no interrupt is pending.
-- PGO builds (Clang `-fprofile-instr-generate`/`-use`) trained on boot +
-  Asphalt give extra host headroom; the reference Windows build reaches
-  100% emulation speed during boot animation and Asphalt gameplay.
+- **JIT (default on x86-64 and AArch64):** `arm_block.c` caches decoded and
+  timed blocks per I-cache line; `arm_jit_x64.c` / `arm_jit_a64.c` emit host
+  code with inline cache-hit fast paths. The JIT hooks into I/D-cache line
+  fills and drops, TLB page invalidation and CP15 state changes so
+  self-modifying code and DMA remain coherent. `test_jit.c` runs 400 random
+  ARM/Thumb programs in lockstep with the interpreter.
+- **Portable interpreter (`--interpreter`, or hosts without a JIT):**
+  `arm_handler[4096]` table decoder with specialised data-processing
+  handlers (`dp_fn[64]`), 32 specialised Thumb decoders, `ready_max`
+  interlock short-circuit, and per-1 KB-page fast translation entries
+  (`ArmFastPage`) holding the host page pointer, region/cost and cache
+  attributes. `NgBus.gen` and targeted TLB drops invalidate only affected
+  pages; a 16-entry TLB hint avoids full scans.
+- Both engines use the idle-loop fast-forward: ENOS's INTC polling loop is
+  recognised as `idle_pc` and fast-forwarded like WFI while no interrupt is
+  pending.
+- PGO builds (Clang `-fprofile-instr-generate`/`-use`) trained on boot and
+  gameplay give extra host headroom.
 
 ## Frontend
 
@@ -159,8 +166,9 @@ changed 64 KiB blocks mapped correctly onto the two RH-29 flash banks.
 
 ## Tests
 
-- `ngcore-tests`: CPU/MMU conformance programs, IMEI, MMC/CID, MMC
-  controller, Nokia firmware decoding, flash programming/erase, SIM, C55x/
-  C5509, tone, simulated cell and RH-29 model tests (ADSP gating, MMC slot
-  power/hot swap, watchdog, power-key latch, LCD panel status, Zocus ID).
+- `ngcore-tests`: CPU/MMU conformance programs, JIT/interpreter lockstep
+  programs, IMEI, MMC/CID, MMC controller, Nokia firmware decoding, flash
+  programming/erase/protection, SIM, C55x/C5509, tone, simulated cell and
+  RH-29 model tests (ADSP gating, MMC slot power/hot swap, watchdog,
+  power-key latch, clock/GPIO/DMA/ADC/panel/Zocus values).
 - `ngfront-tests`: keyboard and gamepad mapping, remapping and `keymap.cfg` save/load.

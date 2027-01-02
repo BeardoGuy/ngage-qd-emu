@@ -13,9 +13,10 @@ N-Gage device measurements, `[HYP]` emulator hypothesis.
 
 | Item | Current behaviour | Source / plan |
 | --- | --- | --- |
-| Instruction timing | ARM9TDMI TRM issue cycles, load-use interlocks per register, branch/exception refill; values tagged `[CAL]` in `timing.h` need measuring on an RH-29 | `[TRM]`, `[CAL]` |
-| Multiply timing | base + Booth steps of Rs | `[CAL]` |
-| LDM/STM timing | max(n, 2) cycles, +4 when PC is loaded | `[CAL]` |
+| Instruction timing | ARM9TDMI pipeline issue cycles, load-use interlocks per register, branch/exception refill; `timing.h` carries the measured upstream `[DEV]` values alongside `[TRM]` values | `[TRM]`, upstream `[DEV]`; direct RH-29 measurements still desirable |
+| Multiply timing | MUL/MLA: 2 + signed Booth early-termination steps (1-4), accumulate free, no extra result latency; MULL family: 3 + steps | upstream `[DEV]` |
+| LDM/STM timing | max(n, 2) cycles; LDM loading PC takes n + 4 (PC counted); only the last register of a multi-register load has the result latency; STM of one register takes 2 cycles. ARM STM stores the base value from before writeback; LDM writeback rules match ARM9TDMI | upstream `[DEV]` |
+| MRS / MSR / MRC / MCR | MRS 1 cycle; MSR flags 1, control 3, SPSR 3; MRC p15 1 cycle plus word-load result latency (back-to-back to same register 2); MCR p15 5 cycles | upstream `[DEV]` |
 | STR/STM of PC | stores PC + 12 | believed correct for ARM9TDMI, verify |
 | MULS / MULLS C flag | left unchanged (ARMv4: UNPREDICTABLE) | verify |
 | MSR writing T | ignored and logged (UNPREDICTABLE) | verify |
@@ -24,40 +25,41 @@ N-Gage device measurements, `[HYP]` emulator hypothesis.
 | CP14 debug channel | reads 0 (no debugger) | correct without JTAG |
 | CPU ID | `0x54029152` (TI ARM915T r2), cache type `0x05109149` `[DEV]` | matches TI ARM925T (ARM9TDMI, 16 KB I / 8 KB D caches, 2-way, 16-byte lines) |
 | Idle loop | ENOS's INTC polling loop (`0x514B0858` v4.10, `0x514B0868` v4.60) is fast-forwarded like WFI while no IRQ/FIQ is pending | verified on v4.10/v4.60 |
-| Interpreter | table decoder `arm_handler[4096]` + specialised `dp_fn[64]`; 32 specialised Thumb decoders; `ready_max` interlock short-circuit; targeted TLB/CP15 fast-page invalidation; TLB hint; extended straight-line ARM/Thumb fast paths with out-of-line MUL/MLA/MULL/LDM/STM/halfword/register-offset helpers | exact for same inputs/cycles; performance only |
+| CPU engines | **JIT default on x86-64/AArch64**: block front end caches decoded/timed instructions per I-cache line; x86-64/AArch64 back ends emit host code with inline cache-hit fast paths and interpreter fallback. `--interpreter` selects the portable C99 table interpreter (`arm_handler[4096]`, specialised `dp_fn[64]`, 32 Thumb decoders, `ready_max`, `ArmFastPage`). Both engines match cycle-for-cycle; `test_jit.c` runs 400 random ARM/Thumb programs in lockstep | ported from upstream; lockstep test and v4.60 boot comparison |
 
 ## Memory system
 
 | Item | Current behaviour | Plan |
 | --- | --- | --- |
-| I-cache / D-cache | `[DEV]` timing-only tags: 16 KB I (512 sets), 8 KB D (256 sets), 2-way, 16-byte lines, by modified virtual address. D-cache write-back, allocating on reads only, write-through/uncached by C/B bits. Fills from SDRAM 20 (17 I-fill) cycles + 8 row; from flash 46 (67 I-fill); dirty victim + 33. Cache maintenance ops (`arm_cache_op`) charge `[DEV]` costs | Cache contents are not kept: no stale reads, self-modifying code takes effect immediately, no lockdown. Replacement is round-robin per set while real replacement is random/unknown `[HYP]` |
+| I-cache / D-cache | `[DEV]` 16 KB I (512 sets), 8 KB D (256 sets), 2-way, 16-byte lines, by modified virtual address. **Both caches hold their line contents.** D-cache is write-back, allocates on reads only, supports write-through/uncached by C/B bits, writes dirty lines back on eviction or clean, and keeps memory unchanged until write-back. I-cache holds the lines it filled; self-modifying code takes effect after the two prefetched instructions or line invalidation; DMA reads/writes observe coherent line state. Line fills: SDRAM 20 (17 I-fill) + 8 row; QD flash 43 (64 I-fill), NEM-4 46 (67); dirty victim + 33. CP15 c7 clean/invalidate operations write back and update cache/JIT state | Replacement is round-robin per set while real replacement is random/unknown `[HYP]`; cache lockdown still not modelled |
 | Write buffer | `[DEV]` 16 entries, draining at 6.10 cycles per word, 5.08 per byte/halfword, + 11 for a new SDRAM row; full buffer stalls core; uncached reads and line fills wait for it to drain; a drain only waits for the last write to start | SDRAM bank row tracking as upstream `[DEV/HYP]` |
-| Flash / SDRAM / on-chip RAM wait states | RH-29 mapping `[DEV]`: SDRAM uncached 13 cycles (word/halfword/byte, + 8 row); flash 23 read / 8 write; peripheral window on the 26 MHz bus in whole ticks: on-chip RAM read 8 / write 6, `0x0C120000` registers 7, chip revision 10, slow registers 12, ports 7, memory controller 4; a read's data is available a cycle before the end and bus rest ticks follow as upstream `asic.c` | Peripheral writes other than on-chip RAM are `[HYP]` 2 ticks shorter than reads |
+| Flash / SDRAM / on-chip RAM wait states | `[DEV]` SDRAM uncached 13 cycles (word/halfword/byte, + 8 row). QD flash: 43 D / 64 I line fills, uncached 27 (word) / 24 (byte or halfword); NEM-4: 46/67 fills, 23/8 uncached (flash writes through the write buffer). Peripheral-bus ticks are CPU cycles / (bits 15-19 of the `0x120014/+18` clock pair + 1), reset pair `0x2A118480` giving 104/3 MHz on QD; QD timings: on-chip RAM read 8 / write 6, `0x0C120000` registers 7, chip revision 10, slow registers 12, ports 7, memory controller 4 ticks | Peripheral writes other than on-chip RAM remain a small `[HYP]` approximation |
 | FCSE | Applied whether or not the MMU is on | verify |
-| Page table walk cost | Uncached bus read charged through `arm_walk_cost` | depends on SDRAM timing |
-| TLB | 64-entry I/D TLBs, lockdown, round-robin replacement from lockdown base; fast-page invalidation on CP15/TLB changes | ARM920T TRM |
-| Cache timing provenance | Ported from upstream `ngagesdk/ngage-emu` main at `9f93b2a6` | RH-29 board constants in `machine.c`/`asic.c` |
+| Page table walk cost | Uncached bus reads plus `T_WALK_PAGE` (2 CPU cycles) beyond the reads | `[DEV]` |
+| TLB | 64-entry I/D TLBs, lockdown, round-robin replacement from lockdown base; once a miss takes entry 63 the victim counts CPU cycles from the base (`TLB_COUNT_LEAD`) until the next flush/lockdown write; targeted fast-page invalidation on CP15/TLB changes | ARM920T TRM, upstream `[DEV]` |
+| Cache timing provenance | Ported from upstream `ngagesdk/ngage-emu`; per-model line fills and uncached flash costs in `src/core/model.c` | RH-29 board constants in `model.c`/`asic.c`/`machine.c` |
 
 ## RH-29 machine and ASIC
 
 | Item | Current behaviour | Plan / notes |
 | --- | --- | --- |
-| Physical map | RH-29 two-chip flash: 16 MiB at PA `0x00000000`, 8 MiB at PA `0x02000000` (24 MiB image); absent bank at `0x04000000` mapped erased/open-bus for bootstrap probes; SDRAM 16 MiB at `0x0A000000`; memory controller `0x08000000`; peripheral window `0x0C000000` (2 MiB, kernel virtual `0x58000000`) | `[ROM]`, `[SCH]`; `0x06000000` probed (no chip) |
-| Flash chips | Samsung `00EC/22F8` (bank 0), `00EC/22FA` (bank 1); bootstrap logs `StartNos: Samsung flashes found`, `128+32 configuration`. Word program 11.5 us with DQ7/DQ6 polling and command-ignore during programming; sector erase 0.4 s typical with suspend/resume status bits; erase/program timing from data sheets/upstream | `[ROM]`, `[DS]`; erase start window `[HYP]`; exact sector map not measured for every sector |
-| Flash changes | 64 KiB blocks differing from `FLASH.BIN` are stored in `FLASH-CHANGES.BIN`; image offsets `< 0x1000000` map to bank 0, `0x1000000..0x17FFFFF` to bank 1; `--fresh` ignores/keeps nothing | verified first boot -> 65 blocks -> second boot reaches same setup screen |
+| Physical map | RH-29 two-chip flash: 16 MiB at PA `0x00000000` (1 MiB banks), 8 MiB at PA `0x02000000` (512 KiB banks) = 24 MiB image; absent bank at `0x04000000` mapped erased/open-bus for bootstrap probes; SDRAM 16 MiB at `0x0A000000`; memory controller `0x08000000`; peripheral window `0x0C000000` (2 MiB, kernel virtual `0x58000000`) | `[ROM]`, `[SCH]`; `0x06000000` probed (no chip) |
+| Flash chips | Samsung `00EC/22F8` (bank 0) and `00EC/22FA` (bank 1); bootstrap logs `StartNos: Samsung flashes found`, `128+32 configuration`. Eight 8 KB boot sectors in each chip's top 64 KB; all sectors protected at power-on and opened with the `0x60` / A6 sequence (lock verify at sector+2). Typical erase 0.7 s for a 64 KB sector and 0.2 s for an 8 KB boot sector (14 s maximum); 11.5 us word program with DQ7/DQ6 polling and command-ignore during programming; suspend/resume status | `[ROM]`, `[DS]`, `[DEV]`; erase timing is 0.7 s/0.2 s typical |
+| Flash changes | 64 KiB blocks differing from `FLASH.BIN` are stored in `FLASH-CHANGES.BIN`; image offsets `< 0x1000000` map to bank 0, `0x1000000..0x17FFFFF` to bank 1; `--fresh` ignores/keeps nothing | verified first boot and subsequent boots |
 | MCU coded area | Low area `0xA000..0x2AD000` decoded with the word-transform tables; header start `0xA000`, end `0x2AD000`, key id `0x11C4`; stock v4.10 MCU MD5 `be87bc4467bc4c53f6de1ee8d80d9285` passes | `--fixture-md5` legacy diagnostic only |
 | Main runtime ROM view | `0x50000000..0x51170000`, with `0x5000A000..0x50311000 -> PA 0x50A000..0x811000` remap source | `[ROM]`, verified trees/modules parse and run |
-| C: drive first boot | C: LFFS lives in flash bank 1 PA `0x02400000..0x027FFFFF`, erased in service files. EStart mount failure asks HelperDrv and formats C: only for result `0x69` (v4.10 `0x503E9BCE`, v4.60 `0x503E9D86`). While C: is erased and the expected `cmp r0,#0x69` exists, the emulator supplies `0x69` `[HYP]` so the phone formats its own C: | verified v4.10 and v4.60 first boot, UI reaches time-setup/home |
+| C: drive first boot | C: LFFS lives in flash bank 1 PA `0x02400000..0x027FFFFF`, erased in service files. A fresh install (erased PMM and C:) writes the native PMM catalogue with AUX start-up reason `0xD4/3 = 105`. ENOS reads the record, EStart's HelperDrv query returns `0x69` through the phone's own code and formats C:, then ENOS marks the record deleted and writes `0xD4/3 = 100`. No firmware PC hook is installed | verified v4.60 fresh install reaches the system UI; with 0.7 s erase timing formatting takes ~10-20 billion cycles (~2-3 minutes phone time) |
 | Extra RH-29 registers | `0x15042C` 16-bit companion-bus-area storage `[HYP]`; `0x121000..0x12103C` start-up configuration block (EStart `0x503EF5BC`, 32-bit storage, halfword access); plain-register fallback handles 16-bit accesses to 32-bit storage and 32-bit accesses across adjacent 16-bit registers | discovered from ROM paths |
 | On-chip RAM | `[HYP]` 64 KiB at `0x0C000000`; bootstrap runs memory retuning from `0x0C004748` | confirm size on device |
-| Memory controller | `0x08000000` registers `+00 +04 +08 +10..+1C` stored; `+40` reads 0 (no reset cause, as plain power-on), `+44` reads/clears, `+50` four 6-bit fields accepted `[HYP]` | wait-state effects of all registers not fully decoded |
+| Memory controller | `0x08000000` registers `+00 +04 +08 +10..+1C` stored; model status words `+0C/+2C/+4C` = `0xBABF77FF/0x001D52FF/0x003D73FF` on RH-29 (`0xBABF6DFF/0x001D4CFF/0x003D6DFF` on NEM-4); `+1C=0x00202112`; `+40` reads 0, `+44` reads/clears, `+50` four 6-bit fields accepted | wait-state effects of all registers not fully decoded |
+| Clock / DPLL | Clock-control pair `0x120014/+18` resets to `0x2A118480`; clearing bit 15 (`0x120018`) yields `0x2A110480`. Peripheral bus and timers 0-4 run at CPU clock / (bits 15-19 + 1), 104/3 = 34.67 MHz on QD. MMC bus clock follows clock bits 7-10. CPU DPLL lock delay 11 us, DSP/accessory 24 us | `[DEV]` measured from upstream |
 | Interrupt controller / groups | 3 banks of 32 sources at `0x0C120100` (IRQ) and `0x0C1201C0` (FIQ): enable/disable/pending/lowest-pending+1; 7 groups of 16 lines at `0x0C1500xx/0x0C1501xx`; groups 0/1 feed FIQ 26, groups 2-6 feed IRQ 25; group 2 bits 12-14 are ENOS software interrupts (always pending `[HYP]`); source numbering from kernel list (Timer0-5=0-5, DMA0-7=6-13, FlashCopyRdy=14, LCDBuffer=15, MMCDataIdle/Rdy=21/22, MMCCmdIdle/Rdy=23/24, CTSI_IRQ=25, CTSI_FIQ=26, APIIOAbort=27, APIMissAlign=28, GPIO0Low=29...) | `[ROM]`; acknowledge/priorities hypotheses |
-| Timers | 6 timers at `0x0C120A00 + 0x20*n`: mode `+04`, served `+08`, prescaler `+0C`, counter `+10`, postscaler `+18`. Mode 2 counts at 26 MHz; timer 1 mode 1 counts at 26 MHz `[HYP]`; other mode 1 timers at 32768 Hz `[DEV]` | timer 1/mode-1 timings to measure |
-| LCD controller | RH-29 command framing `0x0928xxxx`, parameter `0x0924xxxx`, pixel `0x8924xxxx`; panel ID command `0x04` returns `{00, 83, 00, 00}`; status command `0x09` returns `{00, 00, 02, 04, 00}`; nibble-swapped reversed 2A/2B window decoding and 2C write restart; 176x208 12-bit pixels (two 4:4:4 pixels/word, low half first) | `[ROM]`, `[SM]`; panel ID/window behavior `[HYP]` verified by clean UI; stops lcd.ldd's ~150 ms reset busy-waits |
-| DMA controller | 7 channels of 16 registers at `0x0C120300 + 0x40*n`; 4 bits/channel at `0x0C120060` set `+64`, clear `+68`; LCD picture source/dest/steps/count and start modeled; card port timed at 8.66 MHz; copy completes at end with 150 ns/word `[HYP]`; bank 0 source 6+n raised | `[ROM]`; other DMA registers/byte/halfword transfer timing not fully modeled |
+| Timers | 6 timers at `0x0C120A00 + 0x20*n`: mode `+04`, served `+08`, prescaler `+0C`, counter `+10`, postscaler `+18`. Timers 0-4 count at the divided peripheral bus clock with prescaler preload; timer 5 counts at 32768 Hz `[DEV]` | timer edge semantics from upstream; verify unusual modes on device |
+| LCD controller | QD DCS framing `0x0928` command, `0x0924` parameter, `0x092C`, `0x8924` pixel; panel read command `0x04` returns ID byte `0x29` (also decodes `0x83`); status `0x09` returns `{00, 00, 02, 04, 00}` (`0x00020400`); generic big-endian 2A/2B windows, 36 scan direction, 3A pixel format, 2C write start; RGB565 host framebuffer, RGB565 screenshot and filter decode. Status remains stable ready, stopping lcd.ldd's ~150 ms reset busy-waits | `[ROM]`, `[SM]`, `[DEV]`; exact LCD command timings not exhaustive |
+| DMA controller | 7 channels of 16 registers at `0x0C120300 + 0x40*n`; 4 bits/channel at `0x0C120060` set `+64`, clear `+68`; word addresses drop bits 0-1, signed 6-bit address steps, 8/16/32-bit widths with narrow-source burst fills; read identity/width quirks (width field reads ones for reads, device ID `0x1B`); group progress makes long copies interruptible; per-model timing terms (QD read terms 4/18/29 CPU cycles, 10 bus ticks to LCD) and reset config `0x97643200`; DMA reads/flushes coordinate with cache contents | `[DEV]` upstream table; remaining channel combinations not exhaustively tested |
 | Keypad | `ekeyb.dll` layout 3: 24 keys on 6x5 D/E matrix, no GENIO rocker. Rows E0..E5 / columns D0..D4 table in `docs/HARDWARE.md`; matrix ghosting follows pressed lines; interrupt 25 via group 2/3; power key on UEM `0x1F` bit 1 | `[ROM]`; key bounce/music key/extra keys not modeled |
-| UEM watchdog and power key | 32 s UEM watchdog on register `0x12`, 0 = switch off; power key status `0x1F` bit 1, press/release latches `0x15` bit 9 (W1C), UEM_INT -> group 2 bit 15 -> INTC 25 -> `cbus.dll` -> `ekeyb.dll`; RH-29 bootstrap power-key hold extended to 5 s (`5 * 32768` ticks) so the longer LCD init does not switch off | `[SM]`, `[ROM]`, `[HYP]` hold/stand-in; verification in `test_model.c` |
-| Zocus / sensors | Fixed values `[HYP]`: ID `0x0442`, `0x85=4`, `0x8E=0x8B64`, `0x8F=1437`, `0x95=795`, `0x97=0x7F00`; UEM ADC battery voltage/BSI channels fixed; no charging dynamics or sensor physics | no physical sensor model |
+| UEM watchdog and power key | 32 s UEM watchdog on register `0x12`, 0 = switch off; power key status `0x1F` bit 1, press/release latches `0x15` bit 9 (W1C), UEM_INT -> group 2 bit 15 -> INTC 25 -> `cbus.dll` -> `ekeyb.dll`; RH-29 bootstrap power-key hold is 2.5 s (`5 * 32768 / 2` ticks, model table) | `[SM]`, `[ROM]`, `[DEV]` hold; verification in `test_model.c` |
+| Zocus / ADC / battery | Fixed per-model values: Zocus ID `0x0461`, `0x85=4`, `0x8E=0x8B64`, `0x8F=1359`, `0x95=797`, `0x97=0x6E00` on RH-29 (NEM-4 `0x0442/1437/795/0x7F00`); UEM ADC control `(channel<<1)|1`, 14-channel table with RH-29 BSI 451 / NEM-4 461; BL-6C 1070 mAh metadata. No charging dynamics or sensor physics | `[DEV]` fixed tables |
 | Reset / power-off | Software reset restarts, preserving flash, SDRAM, on-chip RAM, card, UEM clock/battery and keys; UEM watchdog zero powers off and blanks screen cleanly | `[HYP]` reset trigger |
 
 ## Storage, MMC and ECP
@@ -82,11 +84,11 @@ N-Gage device measurements, `[HYP]` emulator hypothesis.
 ## Not modelled
 
 - LRB-4/MBT8016 Bluetooth radio firmware (stand-in responds to start-up
-  tests only).
-- Vibration, backlight, charger/charging dynamics, full Zocus sensor
-  physics, battery curve.
-- Cache contents/stale reads and cache lockdown (cache timing is modelled,
-  cache data is not kept).
+  tests and reports shared LRB-2/LRB-4 HCI version values only).
+- Vibration, backlight, charger/charging dynamics, battery voltage curve,
+  full Zocus sensor physics.
+- Cache lockdown (cache contents and write-back are modelled; replacement
+  is round-robin `[HYP]`).
 - Full cellular DSP or separate ADSP for RH-29 (there is no separate ADSP
   hardware on RH-29).
 - FM radio, USB and infrared (absent devices on RH-29).
@@ -96,15 +98,18 @@ N-Gage device measurements, `[HYP]` emulator hypothesis.
 
 ## Verification summary
 
-- `ngcore-tests`: 593 checks, 0 failures (CPU, MMU, IMEI, MMC/CID, MMC
-  controller, Nokia firmware decoding, flash, SIM, C55x/C5509, tone, cell,
-  RH-29 model tests).
-- `ngfront-tests`: 29 checks, 0 failures (input mapping).
+- `ngcore-tests`: 630 checks, 0 failures (CPU/MMU, 400-program random
+  JIT/interpreter lockstep, IMEI, MMC/CID, MMC controller, Nokia firmware
+  decoding, flash program/erase/protection, SIM, C55x/C5509, tone, cell,
+  RH-29 model/register/clock/DMA/ADC/panel/Zocus tests).
+- `ngfront-tests`: 40 checks, 0 failures (input mapping, keymap save/load).
 - Stock RH-29 v4.10 (`RH2941.0C1 + RH2941.026`) and v4.60
-  (`RH2946.0C1 + RH2946.0S5`) first boots format C: and reach the
-  time-setup/home UI; rebuilt edited pairs pass the guest MCU MD5 gate.
+  (`RH2946.0C1 + RH2946.0S5`) installs reach the setup/home UI; a fresh
+  v4.60 install formats C: natively from the PMM first-boot record and
+  reaches the system UI. Rebuilt edited pairs pass the guest MCU MD5 gate.
+- JIT and interpreter runs of the v4.60 boot to 4,000,000,000 cycles are
+  pixel-identical with the same PC and cycle; the JIT run was about 2.1x
+  faster on that workload.
 - Scripted-key probe: time/date setup accepts softkeys; Menu opens the app
   grid; Contacts opens and responds; MMC folder/zip/AaruFormat cards and
   F9 hot attach/eject work; Asphalt Urban GT boots and races.
-- Reference Windows host: title 100% during boot animation and Asphalt race
-  with PGO build (host CPU ~69% boot, ~78% race; previously Asphalt ~64%).

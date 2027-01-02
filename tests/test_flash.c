@@ -88,4 +88,46 @@ void test_flash(void)
     }
 
     ng_flash_free(&f);
+
+    /* RH-29 Samsung part: sectors protected at reset, unlocked by the 0x60
+     * sequence with A6 high, 0.7 s typical 64 KB sector erase. */
+    {
+        NgBus bus2;
+        NgFlash f2;
+        u64 now = 0;
+        u32 hz = 1000000u;
+        memset(array, 0xFF, sizeof array);
+        memset(&f2, 0, sizeof f2);
+        ng_bus_init(&bus2);
+        ng_flash_map_model(&f2, &bus2, "flash1", 0, array, sizeof array, 1, 1,
+                           NG_MODEL_RH29, 1);
+        ng_flash_set_clock(&f2, &now, &hz);
+        program(&bus2, 0x100, 0x1234);
+        now = 20;
+        CHECK_EQ("rh29 locked sector ignores program", ng_bus_read(&bus2, 0x100, 2, NULL), 0xFFFFu);
+        cmd(&bus2, 0, 0x60);
+        cmd(&bus2, 0, 0x60);
+        cmd(&bus2, 0x40, 0x60); /* sector 0, A6 high = open */
+        program(&bus2, 0x100, 0x1234);
+        now = 40;
+        CHECK_EQ("rh29 opened sector programs", ng_bus_read(&bus2, 0x100, 2, NULL), 0x1234u);
+        cmd(&bus2, 0x555, 0xAA);
+        cmd(&bus2, 0x2AA, 0x55);
+        cmd(&bus2, 0x555, 0x90);
+        CHECK_EQ("rh29 opened sector lock reads 0", ng_bus_read(&bus2, 0x0000, 2, NULL), 0x00ECu);
+        CHECK_EQ("rh29 opened sector verify 0", ng_bus_read(&bus2, 0x0004, 2, NULL), 0u);
+        cmd(&bus2, 0, 0xF0);
+        now = 0;
+        cmd(&bus2, 0x555, 0xAA);
+        cmd(&bus2, 0x2AA, 0x55);
+        cmd(&bus2, 0x555, 0x80);
+        cmd(&bus2, 0x555, 0xAA);
+        cmd(&bus2, 0x2AA, 0x55);
+        ng_bus_write(&bus2, 0, 0x30, 2, NULL);
+        now = 699999;
+        CHECK_EQ("rh29 erase still running at 0.7 s - 1 us", ng_bus_read(&bus2, 0, 2, NULL) & 0x80u, 0);
+        now = 700000;
+        CHECK_EQ("rh29 erase done at 0.7 s", ng_bus_read(&bus2, 0, 2, NULL), 0xFFFFu);
+        ng_flash_free(&f2);
+    }
 }

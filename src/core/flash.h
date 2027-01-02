@@ -1,32 +1,37 @@
-/* N-GAGE-QD-emu: NOR flash chip (AMD Am29BDS643G command interface).
+/* N-GAGE-QD-emu: NOR flash chip (AMD Am29BDS643G / Samsung K8S2815ET
+ * command interface).
  *
- * The NEM-4 carries three AMD Am29N643GT70MVAI parts (marking "N643G7MI"),
- * the multiplexed-bus member of the Am29BDS643G family:
- * 64 Mbit, 4M x 16, 1.8 V, burst, multiplexed address/data bus. The
- * array is read directly; writes go to the chip's command state machine.
- * Only the commands seen so far are modelled; any other command stops
- * the machine in strict mode. */
+ * The NEM-4 carries three AMD Am29N643GT70MVAI parts; the RH-29 carries a
+ * 128 Mbit Samsung D311 at 0x00000000 and a 64 Mbit D312 at 0x02000000.
+ * The array is read directly; writes go to the chip's command state machine.
+ * Geometry, erase/program times, line-fill costs and power-on sector
+ * protection come from the per-model description (model.h). */
 #ifndef NG_FLASH_H
 #define NG_FLASH_H
 
 #include "bus.h"
-#include "nokiafw.h"
+#include "model.h"
+
+#define NG_FLASH_SECTOR_MAX 256 /* maximum sectors with lock state (RH-29: 135) */
 
 typedef struct NgFlash
 {
     NgBus *bus;
     const char *name;
-    u32 base;        /* physical address of the part */
-    const u8 *array; /* initial contents (little-endian 16-bit words) */
-    u8 *ram;         /* writable overlay, allocated on first program/erase */
-    u32 size;        /* bytes of array present */
-    int model;       /* NgModel: selects autoselect identity */
-    int chip_index;  /* 0, 1, ... within the model's flash topology */
-    int cycle;       /* position in a command sequence */
-    int autoselect;  /* 1 while in autoselect (ID) mode */
-    u32 config;      /* burst configuration register (A12-A19) */
-    int status;      /* 1 while reads return the Intel ready status */
-    int lock_setup;  /* 1 after an Intel 0x60 lock/config setup */
+    u32 base;           /* physical address of the part */
+    const u8 *array;    /* initial contents (little-endian 16-bit words) */
+    u8 *ram;            /* writable overlay, allocated on first program/erase */
+    u32 size;           /* bytes of array present */
+    const NgFlashPartInfo *part; /* model geometry and timing */
+    int model;          /* NgModel */
+    int chip_index;     /* 0, 1, ... within the model's flash topology */
+    int cycle;          /* position in a command sequence */
+    int autoselect;     /* 1 while in autoselect (ID) mode */
+    u32 id_bank;        /* bank answering autoselect */
+    u32 config;         /* burst configuration register (A12-A19) */
+    int status;         /* 1 while reads return the Intel ready status */
+    int lock_setup;     /* 0x60 presses seen in the lock/unlock sequence */
+    u8 open[NG_FLASH_SECTOR_MAX / 8]; /* RH-29 sector unlock bits */
     /* Embedded sector erase in progress (see flash.c). */
     const u64 *now;   /* CPU cycle counter; NULL = erase is instant */
     const u32 *hz;    /* CPU clock, to turn erase time into cycles */
@@ -43,12 +48,11 @@ typedef struct NgFlash
     u64 prog_end;    /* cycle the program finishes */
 } NgFlash;
 
-/* Sector erase time in microseconds (default 400000, data-sheet typical).
- * The headless test harness can shorten this for faster iteration. */
+/* Sector erase time in microseconds; 0 = each part's data-sheet typical
+ * (the headless test harness can shorten it for faster iteration). */
 extern u32 ng_flash_erase_us;
 
-/* Maps the part at `base` with room for 8 MB; `array` may be shorter (the
- * rest reads as erased, 0xFFFF). */
+/* Maps the part at `base`; `array` may be shorter (rest reads as erased). */
 void ng_flash_map(NgFlash *f, NgBus *bus, const char *name, u32 base,
                   const u8 *array, u32 size, int cost_n, int cost_s);
 void ng_flash_map_model(NgFlash *f, NgBus *bus, const char *name, u32 base,

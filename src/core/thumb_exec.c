@@ -92,7 +92,8 @@ static void alu_op(ArmCpu *c, u32 i)
         break; /* ORR */
     case 0xD:  /* MUL */
         r = a * b;
-        c->insn_cycles += T_MUL_BASE + alu_mul_steps(a, 1) - 1 - T_DP;
+        /* Rd sets the early termination [DEV] */
+        c->insn_cycles += T_MUL_BASE + alu_mul_steps(a, 1) - T_DP;
         set_nz(c, r);
         c->r[rd] = r;
         break;
@@ -168,9 +169,12 @@ static void push_pop(ArmCpu *c, u32 i)
         c->insn_cycles += T_LDM_MIN;
         return;
     }
-    c->insn_cycles += n < T_LDM_MIN ? T_LDM_MIN : n;
+    /* POP with PC: n + 4 cycles, n counting PC [DEV] */
+    c->insn_cycles += (load && extra) ? n : n < T_LDM_MIN ? T_LDM_MIN
+                                                          : n;
     if (load) {
         u32 vals[9];
+        int last = -1;
         int k = 0;
         addr = sp;
         for (r = 0; r < 8; r++) {
@@ -191,8 +195,12 @@ static void push_pop(ArmCpu *c, u32 i)
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
                 c->r[r] = vals[k++];
-                arm_loaded_reg(c, r, T_LOAD_LAT);
+                last = r;
             }
+        }
+        /* only the last register loaded has a result latency (arm_exec.c) */
+        if (n >= 2 && !extra) {
+            arm_loaded_reg(c, last, T_LOAD_LAT);
         }
         c->r[13] = addr;
         if (extra) {
@@ -216,12 +224,17 @@ static void push_pop(ArmCpu *c, u32 i)
             return;
         }
         c->r[13] = sp - 4u * (u32)n;
+        if (n == 1) {
+            /* [DEV] an STM of one register takes 2 cycles, its store in the first:
+             * the load after it loses no cycle (PUSH {r1}; POP {r1} takes 4) */
+            c->st_pc = 1u;
+        }
     }
 }
 
 static void ldm_stm(ArmCpu *c, u32 i)
 {
-    int load = (i >> 11) & 1u, rb = (int)((i >> 8) & 7u), r, first = 1;
+    int load = (i >> 11) & 1u, rb = (int)((i >> 8) & 7u), r;
     u32 list = i & 0xFFu, base = R(c, rb), addr = base;
     int n = ng_popcount16(list);
     u32 new_base = base + 4u * (u32)n;
@@ -235,7 +248,7 @@ static void ldm_stm(ArmCpu *c, u32 i)
         u32 vals[8];
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
-                vals[r] = arm_read(c, addr, 4, 0);
+                vals[r] = arm_read_block(c, addr);
                 addr += 4u;
             }
         }
@@ -243,35 +256,46 @@ static void ldm_stm(ArmCpu *c, u32 i)
             arm_exc_data_abort(c);
             return;
         }
-        c->r[rb] = new_base; /* a loaded base overrides this */
+        /* A loaded base overrides the writeback in Thumb, whatever its
+         * place in the list (unlike ARM's LDM) [DEV, ngbench] */
+        c->r[rb] = new_base;
         for (r = 0; r < 8; r++) {
             if (list & (1u << r)) {
                 c->r[r] = vals[r];
-                arm_loaded_reg(c, r, T_LOAD_LAT);
             }
+        }
+        if (n >= 2) {
+            for (r = 7; !(list & (1u << r)); r--) {
+            }
+            arm_loaded_reg(c, r, T_LOAD_LAT);
         }
     } else {
         for (r = 0; r < 8; r++) {
             if (!(list & (1u << r))) {
                 continue;
             }
-            arm_write(c, addr, (r == rb && !first) ? new_base : R(c, r), 4, 0);
+            arm_write_block(c, addr, R(c, r)); /* the base as it was (arm_exec.c) */
             addr += 4u;
-            first = 0;
         }
         if (c->abort) {
             arm_exc_data_abort(c);
             return;
         }
         c->r[rb] = new_base;
+        if (n == 1) {
+            c->st_pc = 1u; /* as PUSH of one register */
+        }
     }
 }
 
+/* The decoder. top is bits 15-11 of i, passed apart so that each of
+ * thumb_fn's copies has it as a constant: putting it back into i tells
+ * the compiler those bits, and every test on them folds away. */
 NG_ALWAYS_INLINE void thumb_body(ArmCpu *c, u32 i, u32 top)
 {
-    i = (i & 0x7FFu) | (top << 11);
     u32 f = c->cpsr, v, addr;
     int rd, rs, co;
+    i = (i & 0x7FFu) | (top << 11);
 
     switch (i >> 13) {
     case 0:
@@ -537,7 +561,6 @@ NG_ALWAYS_INLINE void thumb_body(ArmCpu *c, u32 i, u32 top)
     }
 }
 
-
 /* The decoder with bits 15-11 read at run time, for the tests. */
 void arm_exec_thumb_full(ArmCpu *c, u32 i) { thumb_body(c, i, (i >> 11) & 31u); }
 
@@ -611,3 +634,4 @@ static void (*const thumb_fn[32])(ArmCpu *c, u32 i) = {
 };
 
 void arm_exec_thumb(ArmCpu *c, u32 i) { thumb_fn[(i >> 11) & 31u](c, i); }
+ArmHandler arm_thumb_handler_of(u32 i) { return thumb_fn[(i >> 11) & 31u]; }

@@ -148,6 +148,8 @@ an empty MMC slot.
 --press C KEY      headless: hold KEY from CPU cycle C for 100 ms (repeatable, up to 32)
 --fresh            ignore kept C: drive and settings; keep nothing from the run
 --screenshot F     save the LCD framebuffer to BMP file F at the end
+--interpreter      use the portable CPU interpreter instead of the default
+                   x86-64/AArch64 JIT
 --verbose          log device and chip traffic
 --trace            log every instruction
 --trace-from N     log every instruction from CPU cycle N on
@@ -185,6 +187,15 @@ or more (3x is recommended for `dotpsp_color_mobile`), `--lcd-only`/`--lcd-fit`,
 or enlarge the emulator window. At 1x the LCD maps 1:1 and only colour
 correction applies. The 2x dot filters bias their sample phases so the dot
 grid remains visible instead of cancelling out on flat colours.
+
+### CPU engine
+
+On x86-64 and AArch64 the emulator uses its JIT by default. The JIT and the
+portable interpreter produce the same state at the same CPU cycle; the JIT
+is typically around 2x faster on boot and gameplay workloads. Use
+`--interpreter` to force the interpreter (for debugging or if JIT code
+allocation is unavailable). A host without a JIT backend automatically
+falls back to the interpreter.
 
 ### No-SIM mode
 
